@@ -1,10 +1,10 @@
-This program is part of the native application that comes with the Grabby addon. For more information visit https://github.com/pouriap/Grabby
+This program is forked from the native application that comes with the [Grabby addon](https://github.com/pouriap/Grabby).
 
 This program is a communication bridge between the addon and other applications on the computer such as download managers and yt-dlp.
 
 It is based on `FlashGot.exe` which was part of the FlashGot addon. It has been updated to work with the latest versions of download managers and also support for new download managers has been added to it.
 
-The application is written in C++ using Visual Studio 2012.
+The application is written in C++. It was originally built with Visual Studio 2012 and has since been migrated to Visual Studio 2017 (`v141_xp` toolset) targeting Windows XP compatibility.
 
 ### Currently supported and tested download managers are as follows:
 

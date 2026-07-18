@@ -2368,7 +2368,7 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	fprintf(stderr, "usage: Grabby.exe [--list-json <output-file> | --job-json <input-file>]\n");
+	fprintf(stderr, "usage: FlashGot.exe [--list-json <output-file> | --job-json <input-file>]\n");
 	return ERR_GENERAL;
 }
 

@@ -7,8 +7,8 @@ This program is a communication bridge between the addon and other applications 
 The executable keeps the existing stdin protocol and also supports callers that cannot use stdin or stdout:
 
 ```text
-grabby_flashgot.exe --list-json <output-file>
-grabby_flashgot.exe --job-json <input-file>
+FlashGot.exe --list-json <output-file>
+FlashGot.exe --job-json <input-file>
 ```
 
 `--list-json` writes the downloader availability list. `--job-json` reads the same job JSON that was previously sent through stdin. JSON files are UTF-8 without a BOM. Both commands return `0` on success and a non-zero exit code when the file cannot be read or written, the JSON cannot be parsed, or a downloader call fails.

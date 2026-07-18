@@ -2,6 +2,17 @@ This program is forked from the native application that comes with the [Grabby a
 
 This program is a communication bridge between the addon and other applications on the computer such as download managers and yt-dlp.
 
+### File-based JSON protocol
+
+The executable keeps the existing stdin protocol and also supports callers that cannot use stdin or stdout:
+
+```text
+grabby_flashgot.exe --list-json <output-file>
+grabby_flashgot.exe --job-json <input-file>
+```
+
+`--list-json` writes the downloader availability list. `--job-json` reads the same job JSON that was previously sent through stdin. JSON files are UTF-8 without a BOM. Both commands return `0` on success and a non-zero exit code when the file cannot be read or written, the JSON cannot be parsed, or a downloader call fails.
+
 It is based on `FlashGot.exe` which was part of the FlashGot addon. It has been updated to work with the latest versions of download managers and also support for new download managers has been added to it.
 
 The application is written in C++. It was originally built with Visual Studio 2012 and has since been migrated to Visual Studio 2017 (`v141_xp` toolset) targeting Windows XP compatibility.

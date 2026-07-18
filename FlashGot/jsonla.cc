@@ -499,6 +499,34 @@ Json* Json::Parser::ConsumeNumber()
 	return new Json(atof(token.c_str()));
 } // end fn:ConsumeNumber
 
+static int HexDigit(unsigned char ch)
+{
+	if (ch >= '0' && ch <= '9') return ch - '0';
+	if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+	if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+	return -1;
+}
+
+static void AppendUtf8(std::string &value, unsigned int codepoint)
+{
+	if (codepoint >= 0xd800 && codepoint <= 0xdfff) codepoint = 0xfffd;
+	if (codepoint <= 0x7f) {
+		value.push_back(static_cast<char>(codepoint));
+	} else if (codepoint <= 0x7ff) {
+		value.push_back(static_cast<char>(0xc0 | (codepoint >> 6)));
+		value.push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+	} else if (codepoint <= 0xffff) {
+		value.push_back(static_cast<char>(0xe0 | (codepoint >> 12)));
+		value.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f)));
+		value.push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+	} else {
+		value.push_back(static_cast<char>(0xf0 | (codepoint >> 18)));
+		value.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3f)));
+		value.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f)));
+		value.push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+	}
+}
+
 Json* Json::Parser::ConsumeString()
 {
 	TRACK("Json* Json::Parser::ConsumeString()");
@@ -513,27 +541,30 @@ Json* Json::Parser::ConsumeString()
 		// the escape characters
 		if ('\\' == character)
 		{
-			Concat();
 			NextCharacter();
 			switch (character)
 			{
-				case '\"': case '\\': case '/': case 'b':
-				case 'f': case 'n': case 'r': case 't':
-				{
-					Concat();
-					break;
-				}
+				case '\"': token += '\"'; break;
+				case '\\': token += '\\'; break;
+				case '/': token += '/'; break;
+				case 'b': token += '\b'; break;
+				case 'f': token += '\f'; break;
+				case 'n': token += '\n'; break;
+				case 'r': token += '\r'; break;
+				case 't': token += '\t'; break;
 				case 'u':
 				{
-					Concat();
+					unsigned int codepoint = 0;
 					for (int i = 0; i < 4; ++i)
 					{
-						if (!isxdigit(NextCharacter()))
+						int digit = HexDigit(static_cast<unsigned char>(NextCharacter()));
+						if (digit < 0)
 						{
 							UnexpectedToken();
 						}
-						Concat();
+						codepoint = (codepoint << 4) | digit;
 					}
+					AppendUtf8(token, codepoint);
 					break;
 				}
 				default:

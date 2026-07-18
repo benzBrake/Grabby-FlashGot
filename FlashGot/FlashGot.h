@@ -61,7 +61,7 @@ typedef struct _JobInfo
 	bstr_t useragent;
 } JobInfo;
 
-void fail(char *msg, int code);
+void fail(const char *msg, int code);
 
 class CookieManager
 {
@@ -579,37 +579,67 @@ public:
 			:NULL;	
 	}
 	
-	unsigned int checkAll() {
+	static std::string escapeJsonString(const std::string &value) {
+		static const char hex[] = "0123456789abcdef";
+		std::string escaped;
+		escaped.reserve(value.size() + 2);
+		escaped.push_back('"');
+		for (std::string::const_iterator it = value.begin(); it != value.end(); ++it) {
+			unsigned char ch = static_cast<unsigned char>(*it);
+			switch (ch) {
+			case '"': escaped.append("\\\""); break;
+			case '\\': escaped.append("\\\\"); break;
+			case '\b': escaped.append("\\b"); break;
+			case '\f': escaped.append("\\f"); break;
+			case '\n': escaped.append("\\n"); break;
+			case '\r': escaped.append("\\r"); break;
+			case '\t': escaped.append("\\t"); break;
+			default:
+				if (ch < 0x20) {
+					escaped.append("\\u00");
+					escaped.push_back(hex[(ch >> 4) & 0x0f]);
+					escaped.push_back(hex[ch & 0x0f]);
+				} else {
+					escaped.push_back(static_cast<char>(ch));
+				}
+				break;
+			}
+		}
+		escaped.push_back('"');
+		return escaped;
+	}
+
+	unsigned int checkAll(std::string *jsonOutput = NULL) {
 		unsigned int retVal=0;
 		FGCOMGuard::addClient();
-		ggicci::Json json = ggicci::Json::Parse("[]");
+		std::string json = "[";
+		bool first = true;
 		for(DMSNode *cursor=last; cursor; cursor=cursor->prev) {
 			std::string dmName = "";
-			ggicci::Json dm = ggicci::Json::Parse("{}");
+			std::string item;
 			try {
 				dmName.append(cursor->dms->getName());
 				cursor->dms->check();
-				dm.AddProperty("name", ggicci::Json(dmName));
-				dm.AddProperty("available", ggicci::Json(true));
-				json.Push(dm);
-				continue;
+				item = "{\"name\":" + escapeJsonString(dmName) + ",\"available\":true}";
 			} catch(_com_error ce) {
 				std::string msg = "BAD - COM error: ";
 				msg.append(ce.ErrorMessage());
-				dm.AddProperty("name", ggicci::Json(dmName));
-				dm.AddProperty("available", ggicci::Json(false));
-				dm.AddProperty("error", ggicci::Json(msg));
-				json.Push(dm);
+				item = "{\"name\":" + escapeJsonString(dmName) + ",\"available\":false,\"error\":" + escapeJsonString(msg) + "}";
 			} catch(...) {
 				std::string msg = "BAD - unexpected unknown error!";
-				dm.AddProperty("name", ggicci::Json(dmName));
-				dm.AddProperty("available", ggicci::Json(false));
-				dm.AddProperty("error", ggicci::Json(msg));
-				json.Push(dm);
+				item = "{\"name\":" + escapeJsonString(dmName) + ",\"available\":false,\"error\":" + escapeJsonString(msg) + "}";
 			}
+			if (!first) json.append(",");
+			json.append(item);
+			first = false;
 			retVal |= cursor->id;
 		}
-		fprintf(stdout, json.ToString().c_str());
+		json.append("]");
+		if (jsonOutput) {
+			*jsonOutput = json;
+		} else {
+			fprintf(stdout, "%s", json.c_str());
+		}
 		FGCOMGuard::removeClient();
 		return retVal;
 	}

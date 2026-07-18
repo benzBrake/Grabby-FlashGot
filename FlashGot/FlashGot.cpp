@@ -44,9 +44,9 @@ char g_buf[BUF_SIZE];
 wchar_t g_wbuf[BUF_SIZE];
 
 
-extern void fail(char *msg, int code) 
+extern void fail(const char *msg, int code)
 {
-	printf(msg);
+	fprintf(stderr, "%s\n", msg ? msg : "");
 	ExitProcess(code);
 }
 
@@ -2070,8 +2070,7 @@ DMSupport* createDMS(const char *name) {
 	DMSupport *res=DMSFactory::getInstance()->getDMS(name);
 	if(res) return res;
 	sprintf_s(g_buf, BUF_SIZE, "Unsupported Download Manager %s", name);
-	fail(g_buf, ERR_UNSUPPORTED_DM);
-	return NULL;
+	throw g_buf;
 }
 
 wchar_t *UTF8toUnicode(const char *src) {
@@ -2119,17 +2118,142 @@ string readStdin()
 	return input;
 }
 
-void performJob(const Json &job)
+std::wstring commandLinePath(const char *path)
+{
+	if(!path) return L"";
+
+	int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+	UINT codePage = CP_UTF8;
+	if(!length)
+	{
+		codePage = CP_ACP;
+		length = MultiByteToWideChar(codePage, 0, path, -1, NULL, 0);
+	}
+	if(!length) return L"";
+
+	std::wstring result(length, L'\0');
+	if(!MultiByteToWideChar(codePage, codePage == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0,
+		path, -1, &result[0], length))
+	{
+		return L"";
+	}
+	result.resize(length - 1);
+	return result;
+}
+
+bool readUtf8File(const char *path, std::string *data)
+{
+	std::wstring widePath = commandLinePath(path);
+	if(widePath.empty()) return false;
+
+	HANDLE file = CreateFileW(widePath.c_str(), GENERIC_READ, FILE_SHARE_READ,
+		NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if(file == INVALID_HANDLE_VALUE) return false;
+
+	LARGE_INTEGER fileSize;
+	if(!GetFileSizeEx(file, &fileSize) || fileSize.QuadPart < 0 ||
+		static_cast<unsigned long long>(fileSize.QuadPart) > static_cast<size_t>(-1))
+	{
+		CloseHandle(file);
+		return false;
+	}
+
+	try
+	{
+		data->clear();
+		data->resize(static_cast<size_t>(fileSize.QuadPart));
+		size_t offset = 0;
+		while(offset < data->size())
+		{
+			DWORD requested = static_cast<DWORD>(min<size_t>(data->size() - offset, 1024 * 1024));
+			DWORD bytesRead = 0;
+			if(!ReadFile(file, &(*data)[offset], requested, &bytesRead, NULL) || bytesRead == 0)
+			{
+				CloseHandle(file);
+				return false;
+			}
+			offset += bytesRead;
+		}
+	}
+	catch(...)
+	{
+		CloseHandle(file);
+		return false;
+	}
+
+	CloseHandle(file);
+	if(data->size() >= 3 && static_cast<unsigned char>((*data)[0]) == 0xef &&
+		static_cast<unsigned char>((*data)[1]) == 0xbb &&
+		static_cast<unsigned char>((*data)[2]) == 0xbf)
+	{
+		data->erase(0, 3);
+	}
+	return true;
+}
+
+bool writeUtf8File(const char *path, const std::string &data)
+{
+	std::wstring widePath = commandLinePath(path);
+	if(widePath.empty()) return false;
+
+	HANDLE file = CreateFileW(widePath.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL, NULL);
+	if(file == INVALID_HANDLE_VALUE) return false;
+
+	size_t offset = 0;
+	bool success = true;
+	while(offset < data.size())
+	{
+		DWORD requested = static_cast<DWORD>(min<size_t>(data.size() - offset, 1024 * 1024));
+		DWORD bytesWritten = 0;
+		if(!WriteFile(file, data.data() + offset, requested, &bytesWritten, NULL) ||
+			bytesWritten == 0)
+		{
+			success = false;
+			break;
+		}
+		offset += bytesWritten;
+	}
+
+	if(success && !FlushFileBuffers(file)) success = false;
+	if(!CloseHandle(file)) success = false;
+	return success;
+}
+
+bool hasStringProperty(const Json &object, const char *name)
+{
+	return object.IsObject() && object.Contains(name) && object[name].IsString();
+}
+
+int performJob(const Json &job)
 {
 	DMSupport *dms = NULL;
 	BOOL completed = FALSE;
-	string error("");
+	g_buf[0] = '\0';
 
 	try 
 	{
+		if(!job.IsObject() || !job.Contains("dlcount") || !job["dlcount"].IsNumber() ||
+			!job.Contains("links") || !job["links"].IsArray())
+		{
+			throw "Invalid download job JSON";
+		}
+
 		JobInfo jobInfo;
 
 		jobInfo.dlcount = job["dlcount"].AsInt();
+		if(jobInfo.dlcount < 0 || job["links"].Size() != jobInfo.dlcount)
+		{
+			throw "Invalid download link count";
+		}
+		if(!hasStringProperty(job, "dmName") || !job.Contains("optype") ||
+			!job["optype"].IsNumber() || !hasStringProperty(job, "referer") ||
+			!hasStringProperty(job, "dlpageReferer") || !hasStringProperty(job, "dlpageCookies") ||
+			!hasStringProperty(job, "useragent"))
+		{
+			throw "Invalid download job fields";
+		}
+
 		jobInfo.dmName = job["dmName"].AsString();
 		int typeId = job["optype"].AsInt();
 		jobInfo.optype = (typeId<OP_MIN||typeId>OP_MAX)? OP_ALL : (OpType) typeId;
@@ -2140,6 +2264,16 @@ void performJob(const Json &job)
 			
 		for(int i=0; i<jobInfo.dlcount; i++)
 		{
+			if(!job["links"][i].IsObject() ||
+				!hasStringProperty(job["links"][i], "url") ||
+				!hasStringProperty(job["links"][i], "desc") ||
+				!hasStringProperty(job["links"][i], "cookies") ||
+				!hasStringProperty(job["links"][i], "postdata") ||
+				!hasStringProperty(job["links"][i], "filename") ||
+				!hasStringProperty(job["links"][i], "extension"))
+			{
+				throw "Invalid download link fields";
+			}
 			LinkInfo info;
 			info.url = utf8::widen(job["links"][i]["url"].AsString()).c_str();
 			info.desc = utf8::widen(job["links"][i]["desc"].AsString()).c_str();
@@ -2157,8 +2291,9 @@ void performJob(const Json &job)
 	{
 		sprintf_s(g_buf, BUF_SIZE, "COM Error%s", ce.ErrorMessage());
 	}
-	catch(char *ex) {
-		sprintf_s(g_buf, BUF_SIZE, "An exception occured%s", ex);
+	catch(const char *ex) {
+		std::string exceptionMessage = ex ? ex : "";
+		sprintf_s(g_buf, BUF_SIZE, "Exception: %s", exceptionMessage.c_str());
 	} 
 	catch(...) {
 		sprintf_s(g_buf, BUF_SIZE, "An unknown error occured%s", "");
@@ -2166,7 +2301,13 @@ void performJob(const Json &job)
 	
 	if(dms) delete dms;
 	
-	if(!completed) fail(g_buf, ERR_JOB_FAILED);
+	if(!completed)
+	{
+		if(!g_buf[0]) sprintf_s(g_buf, BUF_SIZE, "Download manager call failed");
+		fprintf(stderr, "%s\n", g_buf);
+		return ERR_JOB_FAILED;
+	}
+	return 0;
 }
 
 int main(int argc, char* argv[])
@@ -2175,24 +2316,60 @@ int main(int argc, char* argv[])
     if(argc == 1)
 	{
 		performTest();
-		exit(0);
+		return 0;
 	}
 
-	else if(argc == 2)
+	if(argc == 3 && strcmp(argv[1], "--list-json") == 0)
+	{
+		string json;
+		DMSFactory::getInstance()->checkAll(&json);
+		if(!writeUtf8File(argv[2], json))
+		{
+			fprintf(stderr, "failed to write downloader list JSON\n");
+			return ERR_GENERAL;
+		}
+		return 0;
+	}
+
+	if(argc == 3 && strcmp(argv[1], "--job-json") == 0)
+	{
+		try
+		{
+			string jsonStr;
+			if(!readUtf8File(argv[2], &jsonStr)) throw "failed to read download data";
+			Json job = Json::Parse(jsonStr.c_str());
+			return performJob(job);
+		}
+		catch(const char *error)
+		{
+			fprintf(stderr, "%s\n", error);
+			return ERR_GENERAL;
+		}
+		catch(...)
+		{
+			fprintf(stderr, "failed to read download data\n");
+			return ERR_GENERAL;
+		}
+	}
+
+	// Keep the legacy stdin protocol for callers that pass one non-option argument.
+	if(argc == 2 && argv[1][0] != '-')
 	{
 		try
 		{
 			string jsonStr = readStdin();
 			Json job = Json::Parse(jsonStr.c_str());
-			performJob(job);
+			return performJob(job);
 		}
 		catch(...)
 		{
-			printf("failed to read download data");
-			exit(1);
+			fprintf(stderr, "failed to read download data\n");
+			return ERR_GENERAL;
 		}
 	}
-	
+
+	fprintf(stderr, "usage: Grabby.exe [--list-json <output-file> | --job-json <input-file>]\n");
+	return ERR_GENERAL;
 }
 
 int WINAPI

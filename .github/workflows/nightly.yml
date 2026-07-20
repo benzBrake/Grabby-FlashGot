@@ -26,7 +26,7 @@ jobs:
 
       - name: Build Release configuration
         shell: pwsh
-        run: msbuild .\FlashGot.sln /m /p:Configuration=Release /p:Platform=Win32 /p:PostBuildEventUseInBuild=false
+        run: msbuild .\FlashGot.sln /m /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:PostBuildEventUseInBuild=false
 
       - name: Package nightly asset
         shell: pwsh

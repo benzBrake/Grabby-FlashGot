@@ -2,6 +2,17 @@ This program is forked from the native application that comes with the [Grabby a
 
 This program is a communication bridge between the addon and other applications on the computer such as download managers and yt-dlp.
 
+### Releases
+
+Push a tag beginning with `v` to build a Release package automatically:
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The package contains `FlashGot.exe`, this README, and the project license.
+
 ### File-based JSON protocol
 
 The executable keeps the existing stdin protocol and also supports callers that cannot use stdin or stdout:

@@ -1,3 +1,7 @@
+# FlashGot
+
+[![Download nightly build](https://img.shields.io/badge/download-nightly-blue)](https://nightly.link/benzBrake/Grabby-FlashGot/workflows/nightly.yml/master/FlashGot-nightly.zip)
+
 This program is forked from the native application that comes with the [Grabby addon](https://github.com/pouriap/Grabby).
 
 This program is a communication bridge between the addon and other applications on the computer such as download managers and yt-dlp.
@@ -12,6 +16,8 @@ git push origin v1.0.0
 ```
 
 The package contains `FlashGot.exe`, this README, and the project license.
+
+Push changes to the source or project files to build the latest nightly package automatically. Download it using the badge above.
 
 ### File-based JSON protocol
 
@@ -50,7 +56,7 @@ GetRight 6.5
 
 GigaGet 1.0.0.23
 
-Internet Download Accelerator 6.19 
+Internet Download Accelerator 6.19
 
 Internet Download Manager
 
@@ -80,11 +86,11 @@ HiDownload (has issues)
 
 Orbit (has issues)
 
-Fresh Download (discontinued) 
+Fresh Download (discontinued)
 
-InstantGet (discontinued) 
+InstantGet (discontinued)
 
-Retriever (discontinued) 
+Retriever (discontinued)
 
 Jdownloader (untested)
 

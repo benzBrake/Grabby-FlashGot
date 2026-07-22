@@ -70,9 +70,6 @@
     <PostBuildEvent>
       <Command>copy "$(TargetPath)" "\\192.168.1.20\shared\$(TargetName).exe"</Command>
     </PostBuildEvent>
-    <PreBuildEvent>
-      <Command>copy C:\Users\virtual64\Desktop\a.txt "$(TargetDir)\a.txt"</Command>
-    </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <ClCompile>

@@ -15,7 +15,7 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-The package contains `FlashGot.exe`, this README, and the project license.
+The package contains `FlashGot.exe`, this README, the project license, and the JSON examples for download jobs and downloader lists.
 
 Push changes to the source or project files to build the latest nightly package automatically. Download it using the badge above.
 
@@ -29,6 +29,47 @@ FlashGot.exe --job-json <input-file>
 ```
 
 `--list-json` writes the downloader availability list. `--job-json` reads the same job JSON that was previously sent through stdin. JSON files are UTF-8 without a BOM. Both commands return `0` on success and a non-zero exit code when the file cannot be read or written, the JSON cannot be parsed, or a downloader call fails.
+
+[FlashGot-job-template.json](./FlashGot-job-template.json) contains a complete job object that callers can copy and populate:
+
+```json
+{
+  "dmName": "Internet Download Manager",
+  "optype": 0,
+  "referer": "https://example.com/download-page",
+  "dlpageReferer": "https://example.com/download-page",
+  "dlpageCookies": "",
+  "useragent": "Mozilla/5.0",
+  "dlcount": 1,
+  "links": [
+    {
+      "url": "https://example.com/files/example.zip",
+      "desc": "Example download",
+      "cookies": "",
+      "postdata": "",
+      "filename": "example.zip",
+      "extension": "zip"
+    }
+  ]
+}
+```
+
+All fields shown above are required; string fields may be empty. `dmName` must exactly match the name of an available downloader returned by `--list-json`, and `dlcount` must equal the number of objects in `links`. `optype` is `0` for one link, `1` for a selection, `2` for all links, or `3` for a quiet download.
+
+[FlashGot-downloader-list-example.json](./FlashGot-downloader-list-example.json) shows the downloader list written by `--list-json` (the actual entries depend on the installed applications):
+
+```json
+[
+  { "name": "Internet Download Manager", "available": true },
+  {
+    "name": "Free Download Manager",
+    "available": false,
+    "error": "BAD - unexpected unknown error!"
+  }
+]
+```
+
+The `error` property is present only when `available` is `false`. `--job-json` does not write a response JSON file: use its process exit code for success or failure, and read stderr for the failure message.
 
 It is based on `FlashGot.exe` which was part of the FlashGot addon. It has been updated to work with the latest versions of download managers and also support for new download managers has been added to it.
 

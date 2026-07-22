@@ -1,0 +1,19 @@
+{
+  "dmName": "Internet Download Manager",
+  "optype": 0,
+  "referer": "https://example.com/download-page",
+  "dlpageReferer": "https://example.com/download-page",
+  "dlpageCookies": "",
+  "useragent": "Mozilla/5.0",
+  "dlcount": 1,
+  "links": [
+    {
+      "url": "https://example.com/files/example.zip",
+      "desc": "Example download",
+      "cookies": "",
+      "postdata": "",
+      "filename": "example.zip",
+      "extension": "zip"
+    }
+  ]
+}

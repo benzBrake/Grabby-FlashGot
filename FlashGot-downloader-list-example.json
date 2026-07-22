@@ -1,0 +1,11 @@
+[
+  {
+    "name": "Internet Download Manager",
+    "available": true
+  },
+  {
+    "name": "Free Download Manager",
+    "available": false,
+    "error": "BAD - unexpected unknown error!"
+  }
+]

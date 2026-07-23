@@ -10,6 +10,7 @@
 #define BUF4K 4096
 
 #define MSG_RESPONSE_TIMEOUT 5000
+#define NATIVEHOST_MAX_MESSAGE_SIZE (16 * 1024 * 1024)
 
 class Pipe{
 protected:
@@ -41,8 +42,9 @@ class Process{
 private:
     PROCESS_INFORMATION procInfo;
 public:
+    Process();
     virtual ~Process(){close();}
-    bool create(const HANDLE &hStdIN, const HANDLE &hStdOUT, std::string exe, std::string args, std::string workDir);
+    bool create(HANDLE &hStdIN, HANDLE &hStdOUT, std::string exe, std::string args, std::string workDir);
     void close();
 };
 
@@ -57,7 +59,7 @@ public:
     NativeHost(std::string manifestPath, std::string extensionId);
     virtual ~NativeHost(){close();}
     bool init();
-	bool sendMessage(const char* json, int timeout=MSG_RESPONSE_TIMEOUT);
+    bool sendMessage(const char* json, int timeout=MSG_RESPONSE_TIMEOUT, std::string *response=NULL);
 	void waitForOutput(int timeout);
 	void readAll();
     void close();

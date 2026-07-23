@@ -1,11 +1,14 @@
 #include "stdafx.h"
 #include <stdio.h>
+#include <vector>
 #include "NativeHost.h"
 #include "jsonla.h"
 #include "utf8.h"
 
 Pipe::Pipe()
 {
+	readHandle = INVALID_HANDLE_VALUE;
+	writeHandle = INVALID_HANDLE_VALUE;
     saAttr.nLength = sizeof(SECURITY_ATTRIBUTES);
     saAttr.bInheritHandle = TRUE;
     saAttr.lpSecurityDescriptor = NULL;
@@ -14,14 +17,10 @@ bool Pipe::init()
 {
 	//we use anonymous pipes because the child process inherits this and keeps them open until it exits
 	//if the DM is starting from scratch then these handles will keep open until the DM exists
-	CreatePipe(&readHandle, &writeHandle, &saAttr, 0);
-
-    if(readHandle == INVALID_HANDLE_VALUE){
-        printf("error creating read handle: %d\n", GetLastError());
-        return false;
-    }
-    if(writeHandle == INVALID_HANDLE_VALUE){
-        printf("error creating write handle: %d\n", GetLastError());
+	if(!CreatePipe(&readHandle, &writeHandle, &saAttr, 0)){
+		readHandle = INVALID_HANDLE_VALUE;
+		writeHandle = INVALID_HANDLE_VALUE;
+		printf("error creating pipe: %d\n", GetLastError());
         return false;
     }
 
@@ -29,8 +28,14 @@ bool Pipe::init()
 }
 void Pipe::close()
 {
-    CloseHandle(readHandle);
-    CloseHandle(writeHandle);
+	if(readHandle != INVALID_HANDLE_VALUE && readHandle != NULL){
+		CloseHandle(readHandle);
+		readHandle = INVALID_HANDLE_VALUE;
+	}
+	if(writeHandle != INVALID_HANDLE_VALUE && writeHandle != NULL){
+		CloseHandle(writeHandle);
+		writeHandle = INVALID_HANDLE_VALUE;
+	}
 }
 
 
@@ -90,8 +95,12 @@ bool InputPipe::read(char* readBuf, int bufLen, DWORD& dwRead)
     return true;
 }
 
+Process::Process()
+{
+	ZeroMemory(&procInfo, sizeof(procInfo));
+}
 
-bool Process::create(const HANDLE &hStdIN, const HANDLE &hStdOUT, std::string exe, std::string args, std::string workDir)
+bool Process::create(HANDLE &hStdIN, HANDLE &hStdOUT, std::string exe, std::string args, std::string workDir)
 {
     STARTUPINFOW startupInfo;
 
@@ -109,7 +118,8 @@ bool Process::create(const HANDLE &hStdIN, const HANDLE &hStdOUT, std::string ex
 
 	//is the client a bat file?
 	std::string ext = ".bat";
-	if(exe.compare(exe.size() - ext.size(), ext.size(), ext) == 0)
+	if(exe.size() >= ext.size() &&
+		exe.compare(exe.size() - ext.size(), ext.size(), ext) == 0)
 	{
 		args = "cmd.exe /s/c \"" + args + "\"";
 	}
@@ -129,10 +139,19 @@ bool Process::create(const HANDLE &hStdIN, const HANDLE &hStdOUT, std::string ex
         &procInfo							// receives PROCESS_INFORMATIN
     );
 	
-	//we don't need these
-    CloseHandle(hStdIN);
-    CloseHandle(hStdOUT);
-    CloseHandle(procInfo.hThread);
+	// The parent no longer needs the pipe ends inherited by the child.
+	if(hStdIN != NULL && hStdIN != INVALID_HANDLE_VALUE){
+		CloseHandle(hStdIN);
+		hStdIN = INVALID_HANDLE_VALUE;
+	}
+	if(hStdOUT != NULL && hStdOUT != INVALID_HANDLE_VALUE){
+		CloseHandle(hStdOUT);
+		hStdOUT = INVALID_HANDLE_VALUE;
+	}
+	if(procInfo.hThread != NULL && procInfo.hThread != INVALID_HANDLE_VALUE){
+		CloseHandle(procInfo.hThread);
+		procInfo.hThread = NULL;
+	}
 
     if(!bSuccess){
         printf("process creation failed: %d\n", GetLastError());
@@ -144,8 +163,15 @@ bool Process::create(const HANDLE &hStdIN, const HANDLE &hStdOUT, std::string ex
 
 void Process::close()
 {
-    TerminateProcess(procInfo.hProcess, 0);
-    CloseHandle(procInfo.hProcess);
+	if(procInfo.hProcess != NULL && procInfo.hProcess != INVALID_HANDLE_VALUE){
+		TerminateProcess(procInfo.hProcess, 0);
+		CloseHandle(procInfo.hProcess);
+		procInfo.hProcess = NULL;
+	}
+	if(procInfo.hThread != NULL && procInfo.hThread != INVALID_HANDLE_VALUE){
+		CloseHandle(procInfo.hThread);
+		procInfo.hThread = NULL;
+	}
 }
 
 NativeHost::NativeHost(std::string manifestPath, std::string extensionId) :
@@ -223,63 +249,111 @@ void NativeHost::initHostPath()
 
 }
 
-bool NativeHost::sendMessage(const char* json, int timeout)
+static bool readNativeHostBytes(InputPipe &pipe, char *buffer, DWORD length,
+	DWORD startTick, DWORD timeout)
 {
-    int jsonLen = strlen(json);
-    int dataLen = jsonLen + 4;
-    char* data = new char[dataLen];
+	DWORD totalRead = 0;
+	while(totalRead < length)
+	{
+		DWORD available = 0;
+		if(!PeekNamedPipe(pipe.readHandle, NULL, 0, NULL, &available, NULL))
+		{
+			printf("native host pipe inspection failed: %d\n", GetLastError());
+			return false;
+		}
+		if(available == 0)
+		{
+			if(GetTickCount() - startTick >= timeout)
+			{
+				printf("native host response timed out\n");
+				return false;
+			}
+			Sleep(10);
+			continue;
+		}
 
-	// Native messaging protocol requires message length as a 4-byte integer prepended to the JSON string
-    data[0] = char(((jsonLen>>0) & 0xFF));
-    data[1] = char(((jsonLen>>8) & 0xFF));
-    data[2] = char(((jsonLen>>16) & 0xFF));
-    data[3] = char(((jsonLen>>24) & 0xFF));
+		DWORD remaining = length - totalRead;
+		DWORD chunkSize = available < remaining ? available : remaining;
+		DWORD bytesRead = 0;
+		if(!pipe.read(buffer + totalRead, static_cast<int>(chunkSize), bytesRead) ||
+			bytesRead == 0)
+		{
+			return false;
+		}
+		totalRead += bytesRead;
+	}
+	return true;
+}
 
-    // Add the JSON after the length
-    int i;
-    for(i=0; i<jsonLen; i++){
-        data[i+4] = json[i];
-    }
+bool NativeHost::sendMessage(const char* json, int timeout, std::string *response)
+{
+	if(response){
+		response->clear();
+	}
 
-    bool success = hostStdIN.write(data, dataLen);
-    delete [] data;
-    if(!success){
-        return false;
-    }
+	int jsonLen = static_cast<int>(strlen(json));
+	int dataLen = jsonLen + 4;
+	std::vector<char> data(dataLen);
 
-    if(!hostStdOUT.dataAvailable(timeout)){
-        printf("no data available");
-        return false;
-    }
+	// Native messaging protocol requires message length as a 4-byte integer prepended to the JSON string.
+	data[0] = char((jsonLen >> 0) & 0xFF);
+	data[1] = char((jsonLen >> 8) & 0xFF);
+	data[2] = char((jsonLen >> 16) & 0xFF);
+	data[3] = char((jsonLen >> 24) & 0xFF);
+	for(int i=0; i<jsonLen; i++){
+		data[i+4] = json[i];
+	}
 
-    DWORD dwRead, dwWritten;
-    CHAR chBuf[BUF2K]; 
-    success = hostStdOUT.read(chBuf, BUF2K, dwRead);
-    if(!success){
-        return false;
-    }
+	if(!hostStdIN.write(&data[0], dataLen)){
+		return false;
+	}
 
-#ifdef _DEBUG 
-	//remove first four bytes of size data
-    for(i=0; i<dwRead-4; i++){
-        chBuf[i] = chBuf[i+4];
-    }
-    chBuf[i] = '\n';
+	BYTE lengthData[4];
+	DWORD startTick = GetTickCount();
+	DWORD timeoutMillis = timeout > 0 ? static_cast<DWORD>(timeout) : 0;
+	if(!readNativeHostBytes(hostStdOUT, reinterpret_cast<char *>(lengthData),
+		static_cast<DWORD>(sizeof(lengthData)), startTick, timeoutMillis))
+	{
+		return false;
+	}
 
-	//return if we are in a console-less app
+	DWORD responseLen =
+		static_cast<DWORD>(lengthData[0]) |
+		(static_cast<DWORD>(lengthData[1]) << 8) |
+		(static_cast<DWORD>(lengthData[2]) << 16) |
+		(static_cast<DWORD>(lengthData[3]) << 24);
+	if(responseLen > NATIVEHOST_MAX_MESSAGE_SIZE){
+		printf("native host response is too large: %lu\n", responseLen);
+		return false;
+	}
+
+	std::vector<char> responseData(responseLen);
+	if(responseLen > 0 && !readNativeHostBytes(hostStdOUT, &responseData[0],
+		responseLen, startTick, timeoutMillis))
+	{
+		return false;
+	}
+	if(response){
+		response->assign(responseData.begin(), responseData.end());
+	}
+
+#ifdef _DEBUG
+	// Return if we are in a console-less app.
 	if(!GetConsoleWindow()){
 		return true;
 	}
-
-    HANDLE hParentStdOut = GetStdHandle(STD_OUTPUT_HANDLE);
-    success = WriteFile(hParentStdOut, chBuf, dwRead-4+1, &dwWritten, NULL);
-    if(!success){
-        printf("redirecting failed: %d\n", GetLastError());
-        return false;
-    }
+	DWORD dwWritten;
+	responseData.push_back('\n');
+	HANDLE hParentStdOut = GetStdHandle(STD_OUTPUT_HANDLE);
+	bool success = WriteFile(hParentStdOut, &responseData[0],
+		static_cast<DWORD>(responseData.size()), &dwWritten, NULL) != FALSE;
+	if(!success){
+		printf("redirecting failed: %d\n", GetLastError());
+		return false;
+	}
 #endif
 
-    return true;
+	return true;
 }
 void NativeHost::waitForOutput(int timeout)
 {

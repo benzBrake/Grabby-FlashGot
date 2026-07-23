@@ -77,6 +77,8 @@ The application is written in C++. It was originally built with Visual Studio 20
 
 ### Currently supported and tested download managers are as follows:
 
+AB Download Manager 1.9.2 (**HTTP API**)
+
 BitComet 1.67
 
 Download Accelerator Plus 10
@@ -114,6 +116,12 @@ wxDownload Fast 0.6.0
 Xtreme Download Manager 7.2 (**updated**)
 
 Thunder 25.0.6.1188 (**new!**)
+
+### AB Download Manager integration
+
+AB Download Manager is detected from its per-user application registration, its uninstall registration, or the standard `%LOCALAPPDATA%\ABDownloadManager` installation directory. FlashGot queries `ABDownloadManager.exe --get-integration-port` instead of assuming a fixed API port. If AB Download Manager is not running, FlashGot starts it with `--start-if-not-started` and waits for the integration API to become ready.
+
+The integration sends single and batch GET downloads to AB Download Manager's local `/add` API. It preserves the download page, referrer, cookies, User-Agent, and selected filename. Quiet FlashGot jobs are added and started silently. AB Download Manager's API does not accept POST request bodies, so jobs containing POST data fail with an explicit error instead of silently dropping the data.
 
 ### Download Master integration
 

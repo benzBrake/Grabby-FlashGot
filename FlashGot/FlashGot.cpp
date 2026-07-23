@@ -849,6 +849,409 @@ public:
 };
 
 
+class DMSABDownloadManager :
+	public DMSupport
+{
+private:
+
+	static const int INTEGRATION_DISABLED = -1;
+	static const int INTEGRATION_UNKNOWN = -2;
+	static const DWORD INTEGRATION_START_TIMEOUT = 10000;
+	static const DWORD INTEGRATION_POLL_DELAY = 250;
+
+	static std::wstring trimPath(std::wstring path)
+	{
+		size_t first = path.find_first_not_of(L" \t\r\n\"");
+		if(first == std::wstring::npos) return L"";
+
+		size_t last = path.find_last_not_of(L" \t\r\n\"");
+		return path.substr(first, last - first + 1);
+	}
+
+	static bool fileExists(const std::wstring &path)
+	{
+		DWORD attributes = GetFileAttributesW(path.c_str());
+		return attributes != INVALID_FILE_ATTRIBUTES &&
+			!(attributes & FILE_ATTRIBUTE_DIRECTORY);
+	}
+
+	static bool readRegistryString(HKEY baseKey, const wchar_t *keyPath,
+		const wchar_t *valueName, std::wstring *value)
+	{
+		const REGSAM views[] = { 0, KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+		for(size_t i = 0; i < sizeof(views) / sizeof(views[0]); i++)
+		{
+			HKEY key = NULL;
+			if(RegOpenKeyExW(baseKey, keyPath, 0, KEY_QUERY_VALUE | views[i], &key) != ERROR_SUCCESS)
+			{
+				continue;
+			}
+
+			DWORD type = 0;
+			DWORD size = 0;
+			LONG result = RegQueryValueExW(key, valueName, NULL, &type, NULL, &size);
+			if(result == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && size > 0)
+			{
+				std::vector<wchar_t> buffer(size / sizeof(wchar_t) + 1, L'\0');
+				result = RegQueryValueExW(key, valueName, NULL, &type,
+					reinterpret_cast<LPBYTE>(&buffer[0]), &size);
+				if(result == ERROR_SUCCESS)
+				{
+					std::wstring candidate(&buffer[0]);
+					if(type == REG_EXPAND_SZ)
+					{
+						DWORD expandedLength = ExpandEnvironmentStringsW(candidate.c_str(), NULL, 0);
+						if(expandedLength > 0)
+						{
+							std::vector<wchar_t> expanded(expandedLength, L'\0');
+							if(ExpandEnvironmentStringsW(candidate.c_str(), &expanded[0], expandedLength))
+							{
+								candidate.assign(&expanded[0]);
+							}
+						}
+					}
+					candidate = trimPath(candidate);
+					RegCloseKey(key);
+					if(!candidate.empty())
+					{
+						*value = candidate;
+						return true;
+					}
+					continue;
+				}
+			}
+			RegCloseKey(key);
+		}
+		return false;
+	}
+
+	static std::wstring executableFromInstallPath(std::wstring path)
+	{
+		path = trimPath(path);
+		if(path.empty()) return L"";
+		if(fileExists(path)) return path;
+
+		if(path[path.size() - 1] != L'\\' && path[path.size() - 1] != L'/')
+		{
+			path += L"\\";
+		}
+		path += L"ABDownloadManager.exe";
+		return fileExists(path) ? path : L"";
+	}
+
+	static std::wstring findProgram()
+	{
+		std::wstring installPath;
+		if(readRegistryString(HKEY_CURRENT_USER, L"Software\\ABDownloadManager",
+			L"InstallPath", &installPath))
+		{
+			std::wstring executable = executableFromInstallPath(installPath);
+			if(!executable.empty()) return executable;
+		}
+
+		const wchar_t *uninstallKey =
+			L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ABDownloadManager";
+		const HKEY roots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+		for(size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++)
+		{
+			if(readRegistryString(roots[i], uninstallKey, L"InstallLocation", &installPath))
+			{
+				std::wstring executable = executableFromInstallPath(installPath);
+				if(!executable.empty()) return executable;
+			}
+		}
+
+		DWORD localAppDataLength = GetEnvironmentVariableW(L"LOCALAPPDATA", NULL, 0);
+		if(localAppDataLength > 0)
+		{
+			std::vector<wchar_t> localAppData(localAppDataLength, L'\0');
+			if(GetEnvironmentVariableW(L"LOCALAPPDATA", &localAppData[0], localAppDataLength))
+			{
+				std::wstring executable = executableFromInstallPath(
+					std::wstring(&localAppData[0]) + L"\\ABDownloadManager");
+				if(!executable.empty()) return executable;
+			}
+		}
+
+		throw "Can't find AB Download Manager executable";
+	}
+
+	static bool runAndCapture(const std::wstring &executable, const wchar_t *arguments,
+		DWORD timeout, std::string *output, DWORD *exitCode)
+	{
+		output->clear();
+		*exitCode = static_cast<DWORD>(-1);
+
+		SECURITY_ATTRIBUTES security;
+		ZeroMemory(&security, sizeof(security));
+		security.nLength = sizeof(security);
+		security.bInheritHandle = TRUE;
+
+		HANDLE outputRead = INVALID_HANDLE_VALUE;
+		HANDLE outputWrite = INVALID_HANDLE_VALUE;
+		if(!CreatePipe(&outputRead, &outputWrite, &security, 0)) return false;
+		if(!SetHandleInformation(outputRead, HANDLE_FLAG_INHERIT, 0))
+		{
+			CloseHandle(outputRead);
+			CloseHandle(outputWrite);
+			return false;
+		}
+
+		HANDLE nullInput = CreateFileW(L"NUL", GENERIC_READ,
+			FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, NULL);
+		if(nullInput == INVALID_HANDLE_VALUE)
+		{
+			CloseHandle(outputRead);
+			CloseHandle(outputWrite);
+			return false;
+		}
+
+		STARTUPINFOW startupInfo;
+		PROCESS_INFORMATION processInfo;
+		ZeroMemory(&startupInfo, sizeof(startupInfo));
+		ZeroMemory(&processInfo, sizeof(processInfo));
+		startupInfo.cb = sizeof(startupInfo);
+		startupInfo.dwFlags = STARTF_USESTDHANDLES;
+		startupInfo.hStdInput = nullInput;
+		startupInfo.hStdOutput = outputWrite;
+		startupInfo.hStdError = outputWrite;
+
+		std::wstring commandLine = L"\"" + executable + L"\" " + arguments;
+		std::vector<wchar_t> command(commandLine.begin(), commandLine.end());
+		command.push_back(L'\0');
+
+		BOOL created = CreateProcessW(NULL, &command[0], NULL, NULL, TRUE,
+			CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, NULL, NULL,
+			&startupInfo, &processInfo);
+		CloseHandle(nullInput);
+		CloseHandle(outputWrite);
+		if(!created)
+		{
+			CloseHandle(outputRead);
+			return false;
+		}
+
+		CloseHandle(processInfo.hThread);
+		DWORD waitResult = WaitForSingleObject(processInfo.hProcess, timeout);
+		if(waitResult != WAIT_OBJECT_0)
+		{
+			TerminateProcess(processInfo.hProcess, 1);
+			WaitForSingleObject(processInfo.hProcess, 1000);
+		}
+
+		char buffer[256];
+		DWORD bytesRead = 0;
+		while(ReadFile(outputRead, buffer, sizeof(buffer), &bytesRead, NULL) && bytesRead > 0)
+		{
+			output->append(buffer, bytesRead);
+		}
+		CloseHandle(outputRead);
+
+		bool success = waitResult == WAIT_OBJECT_0 &&
+			GetExitCodeProcess(processInfo.hProcess, exitCode) && *exitCode == 0;
+		CloseHandle(processInfo.hProcess);
+		return success;
+	}
+
+	static int queryIntegrationPort(const std::wstring &executable)
+	{
+		std::string output;
+		DWORD exitCode = 0;
+		if(!runAndCapture(executable, L"--get-integration-port", 5000, &output, &exitCode))
+		{
+			return INTEGRATION_UNKNOWN;
+		}
+
+		size_t first = output.find_first_not_of(" \t\r\n");
+		if(first == std::string::npos) return INTEGRATION_UNKNOWN;
+		size_t last = output.find_last_not_of(" \t\r\n");
+		output = output.substr(first, last - first + 1);
+
+		char *end = NULL;
+		long port = strtol(output.c_str(), &end, 10);
+		if(!end || *end != '\0') return INTEGRATION_UNKNOWN;
+		if(port == INTEGRATION_DISABLED) return INTEGRATION_DISABLED;
+		if(port < 1 || port > 65535) return INTEGRATION_UNKNOWN;
+		return static_cast<int>(port);
+	}
+
+	static bool startIfNotStarted(const std::wstring &executable)
+	{
+		SHELLEXECUTEINFOW executeInfo;
+		ZeroMemory(&executeInfo, sizeof(executeInfo));
+		executeInfo.cbSize = sizeof(executeInfo);
+		executeInfo.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+		executeInfo.lpFile = executable.c_str();
+		executeInfo.lpParameters = L"--start-if-not-started";
+		executeInfo.nShow = SW_HIDE;
+
+		BOOL started = ShellExecuteExW(&executeInfo);
+		if(started && executeInfo.hProcess) CloseHandle(executeInfo.hProcess);
+		return started != FALSE;
+	}
+
+	static int getReadyIntegrationPort(const std::wstring &executable)
+	{
+		int port = queryIntegrationPort(executable);
+		if(port == INTEGRATION_DISABLED)
+		{
+			throw "AB Download Manager browser integration is disabled";
+		}
+		if(port > 0) return port;
+		if(!startIfNotStarted(executable))
+		{
+			throw "Can't start AB Download Manager";
+		}
+
+		DWORD startTick = GetTickCount();
+		while(GetTickCount() - startTick < INTEGRATION_START_TIMEOUT)
+		{
+			Sleep(INTEGRATION_POLL_DELAY);
+			port = queryIntegrationPort(executable);
+			if(port > 0) return port;
+		}
+
+		if(port == INTEGRATION_DISABLED)
+		{
+			throw "AB Download Manager browser integration is disabled";
+		}
+		throw "AB Download Manager integration did not become ready";
+	}
+
+	static std::string effectiveReferer(const JobInfo *jobInfo)
+	{
+		std::string referer = utf8::narrow(jobInfo->referer);
+		if(referer.empty()) referer = utf8::narrow(jobInfo->dlpageReferer);
+		return referer;
+	}
+
+	static std::string effectiveFileName(const LinkInfo &link)
+	{
+		std::string filename = utf8::narrow(link.filename);
+		std::string extension = utf8::narrow(link.extension);
+		if(!filename.empty() && !extension.empty() &&
+			filename.find_last_of('.') == std::string::npos)
+		{
+			if(extension[0] != '.') filename += ".";
+			filename += extension;
+		}
+		return filename;
+	}
+
+	static Json createRequest(const JobInfo *jobInfo)
+	{
+		Json items = Json::Parse("[]");
+		std::string referer = effectiveReferer(jobInfo);
+		std::string userAgent = utf8::narrow(jobInfo->useragent);
+		std::string pageCookies = utf8::narrow(jobInfo->dlpageCookies);
+
+		for(int i = 0; i < jobInfo->dlcount; i++)
+		{
+			const LinkInfo &link = jobInfo->links[i];
+			std::string cookies = utf8::narrow(link.cookies);
+			if(cookies.empty()) cookies = pageCookies;
+
+			Json headers = Json::Parse("{}");
+			if(!referer.empty()) headers.AddProperty("Referer", Json(referer));
+			if(!cookies.empty()) headers.AddProperty("Cookie", Json(cookies));
+			if(!userAgent.empty()) headers.AddProperty("User-Agent", Json(userAgent));
+
+			Json item = Json::Parse("{}");
+			item.AddProperty("link", Json(utf8::narrow(link.url)));
+			item.AddProperty("downloadPage", referer.empty() ? Json() : Json(referer));
+			item.AddProperty("headers", headers.IsEmpty() ? Json() : headers);
+			std::string filename = effectiveFileName(link);
+			item.AddProperty("suggestedName", filename.empty() ? Json() : Json(filename));
+			item.AddProperty("type", Json("http"));
+			items.Push(item);
+		}
+
+		bool quiet = jobInfo->optype == OP_QET;
+		Json options = Json::Parse("{}");
+		options.AddProperty("silentAdd", Json(quiet));
+		options.AddProperty("silentStart", Json(quiet));
+
+		Json request = Json::Parse("{}");
+		request.AddProperty("items", items);
+		request.AddProperty("options", options);
+		return request;
+	}
+
+	static bool postAddRequest(int port, const std::string &json)
+	{
+		HINTERNET session = InternetOpenW(L"Grabby FlashGot",
+			INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
+		if(!session) return false;
+
+		DWORD timeout = 5000;
+		InternetSetOption(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+		InternetSetOption(session, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
+		InternetSetOption(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+
+		HINTERNET connection = InternetConnectW(session, L"localhost",
+			static_cast<INTERNET_PORT>(port), NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+		if(!connection)
+		{
+			InternetCloseHandle(session);
+			return false;
+		}
+
+		const wchar_t *acceptTypes[] = { L"text/plain", NULL };
+		HINTERNET request = HttpOpenRequestW(connection, L"POST", L"/add", NULL, NULL,
+			acceptTypes, INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, 0);
+		if(!request)
+		{
+			InternetCloseHandle(connection);
+			InternetCloseHandle(session);
+			return false;
+		}
+
+		const wchar_t *headers = L"Content-Type: application/json; charset=utf-8\r\n";
+		BOOL sent = HttpSendRequestW(request, headers, static_cast<DWORD>(wcslen(headers)),
+			const_cast<char *>(json.data()), static_cast<DWORD>(json.size()));
+		DWORD statusCode = 0;
+		DWORD statusCodeSize = sizeof(statusCode);
+		BOOL hasStatus = sent && HttpQueryInfoW(request,
+			HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
+			&statusCode, &statusCodeSize, NULL);
+
+		InternetCloseHandle(request);
+		InternetCloseHandle(connection);
+		InternetCloseHandle(session);
+		return hasStatus && statusCode == HTTP_STATUS_OK;
+	}
+
+public:
+
+	const char * getName() { return "AB Download Manager"; }
+
+	void check()
+	{
+		findProgram();
+	}
+
+	void dispatch(const JobInfo *jobInfo)
+	{
+		for(int i = 0; i < jobInfo->dlcount; i++)
+		{
+			if(!utf8::narrow(jobInfo->links[i].postdata).empty())
+			{
+				throw "AB Download Manager does not support POST download data";
+			}
+		}
+		if(jobInfo->dlcount < 1) return;
+
+		std::wstring executable = findProgram();
+		int port = getReadyIntegrationPort(executable);
+		Json request = createRequest(jobInfo);
+		if(!postAddRequest(port, request.ToStringOrderedTrimmed()))
+		{
+			throw "AB Download Manager rejected the download request";
+		}
+	}
+};
+
+
 class DMSNeatDownloadManager :
 	public DMSupport
 {
@@ -2255,6 +2658,7 @@ public:
 DMSFactory * DMSFactory::instance=NULL;
 void DMSFactory::registerAll()
 {
+	add(new DMSABDownloadManager());
 	add(new DMSBitComet());
 	add(new DMSDownloadAcceleratorPlus());
 	add(new DMSDownloadAcceleratorManager());

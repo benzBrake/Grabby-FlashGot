@@ -1625,13 +1625,241 @@ public:
 };
 
 
-class DMSDownloadMaster :
+class DMSDownloadMasterLegacy :
 	public DMSWestByte
 {
 protected:
 	const char * getProgId() { return "DMIE.MoveURL"; }
 public:
 	const char * getName() { return "Download Master"; }
+};
+
+static std::string trimDownloadMasterCookiePart(const std::string &value)
+{
+	std::string::size_type first = value.find_first_not_of(" \t");
+	if(first == std::string::npos){
+		return "";
+	}
+	std::string::size_type last = value.find_last_not_of(" \t");
+	return value.substr(first, last - first + 1);
+}
+
+static Json downloadMasterCookies(const std::string &header)
+{
+	Json cookies = Json::Parse("[]");
+	std::string::size_type start = 0;
+	while(start <= header.length())
+	{
+		std::string::size_type end = header.find(';', start);
+		std::string part = header.substr(start,
+			end == std::string::npos ? std::string::npos : end - start);
+		std::string::size_type equals = part.find('=');
+		if(equals != std::string::npos)
+		{
+			std::string name = trimDownloadMasterCookiePart(part.substr(0, equals));
+			std::string value = trimDownloadMasterCookiePart(part.substr(equals + 1));
+			if(!name.empty())
+			{
+				Json cookie = Json::Parse("{}");
+				cookie.AddProperty("name", Json(name));
+				cookie.AddProperty("value", Json(value));
+				cookies.Push(cookie);
+			}
+		}
+		if(end == std::string::npos){
+			break;
+		}
+		start = end + 1;
+	}
+	return cookies;
+}
+
+static std::string downloadMasterCookieHeader(const LinkInfo &link, const JobInfo *jobInfo)
+{
+	std::string cookies = utf8::narrow(link.cookies);
+	if(cookies.empty()){
+		cookies = utf8::narrow(jobInfo->dlpageCookies);
+	}
+	return cookies;
+}
+
+static std::string downloadMasterReferer(const JobInfo *jobInfo)
+{
+	std::string referer = utf8::narrow(jobInfo->referer);
+	if(referer.empty()){
+		referer = utf8::narrow(jobInfo->dlpageReferer);
+	}
+	return referer;
+}
+
+static Json downloadMasterAddUrlsMessage(const JobInfo *jobInfo,
+	const std::vector<int> &linkIndexes, const std::string &referer,
+	const std::string &cookies)
+{
+	Json message = Json::Parse("{}");
+	Json urls = Json::Parse("[]");
+	Json urlsData = Json::Parse("[]");
+	for(std::vector<int>::const_iterator it = linkIndexes.begin(); it != linkIndexes.end(); ++it)
+	{
+		const LinkInfo &link = jobInfo->links[*it];
+		urls.Push(Json(utf8::narrow(link.url)));
+		Json data = Json::Parse("{}");
+		std::string title = utf8::narrow(link.desc);
+		if(title.empty()){
+			title = utf8::narrow(link.filename);
+		}
+		data.AddProperty("title", Json(title));
+		urlsData.Push(data);
+	}
+	message.AddProperty("method", Json("addUrls"));
+	message.AddProperty("urls", urls);
+	message.AddProperty("urlsdata", urlsData);
+	message.AddProperty("referrer", Json(referer));
+	message.AddProperty("cookies", downloadMasterCookies(cookies));
+	return message;
+}
+
+static Json downloadMasterDownloadFileMessage(const LinkInfo &link,
+	const std::string &referer,
+	const std::string &cookies)
+{
+	Json message = Json::Parse("{}");
+	bool nameSelected = link.filename.length() > 0;
+	message.AddProperty("method", Json("downloadFile"));
+	message.AddProperty("url", Json(utf8::narrow(link.url)));
+	message.AddProperty("referrer", Json(referer));
+	message.AddProperty("cookies", downloadMasterCookies(cookies));
+	message.AddProperty("isNameSelected", Json(nameSelected));
+	if(nameSelected)
+	{
+		message.AddProperty("filename", Json(utf8::narrow(link.filename)));
+		message.AddProperty("extension", Json(utf8::narrow(link.extension)));
+	}
+	return message;
+}
+
+static bool downloadMasterResponseAccepted(const std::string &response,
+	const char *property, const char *expectedValue)
+{
+	try
+	{
+		Json json = Json::Parse(response.c_str());
+		return json.IsObject() && json.Contains(property) && json[property].IsString() &&
+			json[property].AsString() == expectedValue;
+	}
+	catch(...)
+	{
+		return false;
+	}
+}
+
+static void sendDownloadMasterNativeMessage(const std::string &manifestPath,
+	const Json &message, const char *responseProperty, const char *expectedValue)
+{
+	NativeHost host(manifestPath, "dm@westbyte.com");
+	if(!host.init())
+	{
+		throw "Can't start Download Master native host";
+	}
+	std::string response;
+	bool sent = host.sendMessage(message.ToStringOrderedTrimmed().c_str(),
+		MSG_RESPONSE_TIMEOUT, &response);
+	host.close();
+	if(!sent)
+	{
+		throw "Download Master native host did not respond";
+	}
+	if(!downloadMasterResponseAccepted(response, responseProperty, expectedValue))
+	{
+		throw "Download Master rejected the download";
+	}
+}
+
+class DMSDownloadMaster :
+	public DMSupportNativeHost
+{
+private:
+	DMSDownloadMasterLegacy legacy;
+
+	void dispatchSingle(const JobInfo *jobInfo, int linkIndex,
+		const std::string &referer)
+	{
+		const LinkInfo &link = jobInfo->links[linkIndex];
+		std::string cookies = downloadMasterCookieHeader(link, jobInfo);
+		Json message = downloadMasterDownloadFileMessage(link, referer, cookies);
+		sendDownloadMasterNativeMessage(getManifestPath(), message,
+			"downloadState", "DOWNLOAD_ACCEPTED");
+	}
+
+	void dispatchNative(const JobInfo *jobInfo)
+	{
+		if(jobInfo->dlcount < 1){
+			return;
+		}
+		for(int i=0; i<jobInfo->dlcount; i++)
+		{
+			if(jobInfo->links[i].postdata.length() > 0)
+			{
+				throw "Download Master native host does not support POST data";
+			}
+		}
+
+		std::string referer = downloadMasterReferer(jobInfo);
+		std::string firstCookies = downloadMasterCookieHeader(jobInfo->links[0], jobInfo);
+		bool sameCookies = true;
+		for(int i=1; i<jobInfo->dlcount; i++)
+		{
+			if(downloadMasterCookieHeader(jobInfo->links[i], jobInfo) != firstCookies)
+			{
+				sameCookies = false;
+				break;
+			}
+		}
+
+		if(jobInfo->dlcount == 1 || !sameCookies)
+		{
+			for(int i=0; i<jobInfo->dlcount; i++)
+			{
+				dispatchSingle(jobInfo, i, referer);
+			}
+			return;
+		}
+
+		std::vector<int> indexes;
+		for(int i=0; i<jobInfo->dlcount; i++)
+		{
+			indexes.push_back(i);
+		}
+		Json message = downloadMasterAddUrlsMessage(jobInfo, indexes, referer, firstCookies);
+		sendDownloadMasterNativeMessage(getManifestPath(), message, "result", "OK");
+	}
+
+protected:
+	char * getRegPath()
+	{
+		return "Software\\Mozilla\\NativeMessagingHosts\\com.westbyte.downloadmaster";
+	}
+
+public:
+	const char * getName() { return "Download Master"; }
+
+	void check()
+	{
+		if(getManifestPath().empty())
+		{
+			legacy.check();
+		}
+	}
+
+	void dispatch(const JobInfo *jobInfo)
+	{
+		if(getManifestPath().empty())
+		{
+			legacy.dispatch(jobInfo);
+			return;
+		}
+		dispatchNative(jobInfo);
+	}
 };
 
 class DMSInternetDownloadAccelerator :

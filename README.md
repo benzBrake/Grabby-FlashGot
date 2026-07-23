@@ -83,6 +83,8 @@ Download Accelerator Plus 10
 
 Download Accelerator Manager 5.6 (**new!**)
 
+Download Master 7.3 (**native messaging**)
+
 EagleGet 1.2 (**new!**)
 
 FlareGet 4.8 (**updated**)
@@ -113,6 +115,12 @@ Xtreme Download Manager 7.2 (**updated**)
 
 Thunder 25.0.6.1188 (**new!**)
 
+### Download Master integration
+
+Download Master 7.x is detected through its registered `com.westbyte.downloadmaster` native messaging manifest. The manifest path is read from `Software\Mozilla\NativeMessagingHosts\com.westbyte.downloadmaster`, so the Download Master installation directory is not hardcoded. Older versions can still use the legacy `DMIE.MoveURL` COM integration when the native host is not registered.
+
+The native integration supports single and batch GET downloads, referrers, cookies, link titles, and selected filenames. Download Master's native API does not accept POST data or a caller-provided User-Agent: jobs containing POST data fail with an explicit error, while Download Master uses its own User-Agent for other jobs.
+
 ### The following download managers are still supported but are ancient. They don't even support HTTPS so only HTTP urls will work with these:
 
 FlashGet
@@ -136,5 +144,3 @@ Retriever (discontinued)
 Jdownloader (untested)
 
 pyLoad (untested)
-
-Download Master (untested)

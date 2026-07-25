@@ -2167,7 +2167,8 @@ static void sendDownloadMasterNativeMessage(const std::string &manifestPath,
 	std::string response;
 	bool sent = host.sendMessage(message.ToStringOrderedTrimmed().c_str(),
 		MSG_RESPONSE_TIMEOUT, &response);
-	host.close();
+	// The host acknowledges before it asynchronously hands the task to Download Master.
+	host.close(!sent);
 	if(!sent)
 	{
 		throw "Download Master native host did not respond";

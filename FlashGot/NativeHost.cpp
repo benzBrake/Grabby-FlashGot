@@ -161,10 +161,12 @@ bool Process::create(HANDLE &hStdIN, HANDLE &hStdOUT, std::string exe, std::stri
     return true;
 }
 
-void Process::close()
+void Process::close(bool terminate)
 {
 	if(procInfo.hProcess != NULL && procInfo.hProcess != INVALID_HANDLE_VALUE){
-		TerminateProcess(procInfo.hProcess, 0);
+		if(terminate){
+			TerminateProcess(procInfo.hProcess, 0);
+		}
 		CloseHandle(procInfo.hProcess);
 		procInfo.hProcess = NULL;
 	}
@@ -367,10 +369,10 @@ void NativeHost::readAll()
 		hostStdOUT.read(chBuf, BUF2K, dwRead);
 	}
 }
-void NativeHost::close()
+void NativeHost::close(bool terminateProcess)
 {
     hostStdIN.close();
     hostStdOUT.close();
-    process.close();
+    process.close(terminateProcess);
 }
 

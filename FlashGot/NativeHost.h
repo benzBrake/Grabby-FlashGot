@@ -45,7 +45,7 @@ public:
     Process();
     virtual ~Process(){close();}
     bool create(HANDLE &hStdIN, HANDLE &hStdOUT, std::string exe, std::string args, std::string workDir);
-    void close();
+	void close(bool terminate=true);
 };
 
 class NativeHost{
@@ -62,7 +62,7 @@ public:
     bool sendMessage(const char* json, int timeout=MSG_RESPONSE_TIMEOUT, std::string *response=NULL);
 	void waitForOutput(int timeout);
 	void readAll();
-    void close();
+	void close(bool terminateProcess=true);
 };
 
 #endif // NATIVEHOST_H_INCLUDED

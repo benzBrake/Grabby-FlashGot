@@ -81,7 +81,7 @@ AB Download Manager 1.9.2 (**HTTP API**)
 
 BitComet 1.67
 
-Download Accelerator Plus 10
+Download Accelerator Plus 10 (⚠️ not recommended — official website is no longer accessible)
 
 Download Accelerator Manager 5.6 (**new!**)
 

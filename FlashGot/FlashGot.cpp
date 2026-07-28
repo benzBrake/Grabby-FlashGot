@@ -658,6 +658,202 @@ public:
 class DMSGetGo : 
 	public DMSupportNativeHost
 {
+private:
+	static std::string jsonStringLiteral(const std::string &value)
+	{
+		static const char hex[] = "0123456789abcdef";
+		std::string result;
+		result.reserve(value.size() + 2);
+		result.push_back('"');
+		for(size_t i=0; i<value.size(); i++)
+		{
+			unsigned char ch = static_cast<unsigned char>(value[i]);
+			switch(ch)
+			{
+				case '"': result.append("\\\""); break;
+				case '\\': result.append("\\\\"); break;
+				case '\b': result.append("\\b"); break;
+				case '\f': result.append("\\f"); break;
+				case '\n': result.append("\\n"); break;
+				case '\r': result.append("\\r"); break;
+				case '\t': result.append("\\t"); break;
+				default:
+					if(ch < 0x20)
+					{
+						result.append("\\u00");
+						result.push_back(hex[(ch >> 4) & 0x0f]);
+						result.push_back(hex[ch & 0x0f]);
+					}
+					else
+					{
+						result.push_back(static_cast<char>(ch));
+					}
+					break;
+			}
+		}
+		result.push_back('"');
+		return result;
+	}
+
+	static std::string percentEncode(const std::string &value)
+	{
+		static const char hex[] = "0123456789ABCDEF";
+		std::string result;
+		result.reserve(value.size() * 3);
+		for(size_t i=0; i<value.size(); i++)
+		{
+			unsigned char ch = static_cast<unsigned char>(value[i]);
+			result.push_back('%');
+			result.push_back(hex[(ch >> 4) & 0x0f]);
+			result.push_back(hex[ch & 0x0f]);
+		}
+		return result;
+	}
+
+	static int hexValue(char value)
+	{
+		if(value >= '0' && value <= '9') return value - '0';
+		if(value >= 'a' && value <= 'f') return value - 'a' + 10;
+		if(value >= 'A' && value <= 'F') return value - 'A' + 10;
+		return -1;
+	}
+
+	static std::string percentDecode(const std::string &value)
+	{
+		std::string result;
+		result.reserve(value.size());
+		for(size_t i=0; i<value.size(); i++)
+		{
+			if(value[i] == '%' && i + 2 < value.size())
+			{
+				int high = hexValue(value[i + 1]);
+				int low = hexValue(value[i + 2]);
+				if(high >= 0 && low >= 0)
+				{
+					result.push_back(static_cast<char>((high << 4) | low));
+					i += 2;
+					continue;
+				}
+			}
+			result.push_back(value[i]);
+		}
+		return result;
+	}
+
+	static std::string fileNameFromURL(std::string url)
+	{
+		size_t suffixOffset = url.find_first_of("?#");
+		if(suffixOffset != std::string::npos)
+		{
+			url.resize(suffixOffset);
+		}
+
+		size_t pathOffset = 0;
+		size_t schemeOffset = url.find("://");
+		if(schemeOffset != std::string::npos)
+		{
+			pathOffset = url.find_first_of("/\\", schemeOffset + 3);
+			if(pathOffset == std::string::npos)
+			{
+				return "download";
+			}
+		}
+
+		size_t separatorOffset = url.find_last_of("/\\");
+		if(separatorOffset == std::string::npos || separatorOffset < pathOffset)
+		{
+			separatorOffset = pathOffset == 0 ? std::string::npos : pathOffset;
+		}
+		std::string filename = separatorOffset == std::string::npos
+			? url : url.substr(separatorOffset + 1);
+		filename = percentDecode(filename);
+		return filename.empty() ? "download" : filename;
+	}
+
+	static void splitFileName(const LinkInfo &link, std::string *title,
+		std::string *extension)
+	{
+		std::string fullname = utf8::narrow(link.filename);
+		if(fullname.empty())
+		{
+			fullname = fileNameFromURL(utf8::narrow(link.url));
+		}
+		size_t separatorOffset = fullname.find_last_of("/\\");
+		if(separatorOffset != std::string::npos)
+		{
+			fullname = fullname.substr(separatorOffset + 1);
+		}
+		if(fullname.empty())
+		{
+			fullname = "download";
+		}
+
+		size_t extensionOffset = fullname.find_last_of('.');
+		if(extensionOffset != std::string::npos && extensionOffset > 0 &&
+			extensionOffset + 1 < fullname.size())
+		{
+			*title = fullname.substr(0, extensionOffset);
+			*extension = fullname.substr(extensionOffset + 1);
+			return;
+		}
+
+		*title = fullname;
+		*extension = utf8::narrow(link.extension);
+		while(!extension->empty() && (*extension)[0] == '.')
+		{
+			extension->erase(0, 1);
+		}
+	}
+
+	static void requireProtocolValue(const std::string &value)
+	{
+		if(value.find("||") != std::string::npos)
+		{
+			throw "GetGo download data contains its protocol delimiter";
+		}
+	}
+
+	void dispatchSingle(const std::string &manifestPath, const LinkInfo &link)
+	{
+		std::string url = utf8::narrow(link.url);
+		std::string title;
+		std::string extension;
+		splitFileName(link, &title, &extension);
+		requireProtocolValue(url);
+		requireProtocolValue(extension);
+
+		std::string data = "type:download||url:";
+		data.append(url);
+		data.append("||title:");
+		// GetGo URL-decodes titles into an unterminated buffer. Encoding every
+		// byte both preserves UTF-8 and leaves zeroed space after the result.
+		data.append(percentEncode(title));
+		data.append("||extension:");
+		data.append(extension);
+		data.append("||data:||");
+		std::string message = jsonStringLiteral(data);
+
+		NativeHost host(manifestPath, "dev@getgosoft.com");
+		if(!host.init())
+		{
+			host.close();
+			throw "GetGo native host could not be started";
+		}
+
+		std::string response;
+		bool sent = host.sendMessage(message.c_str(), MSG_RESPONSE_TIMEOUT, &response);
+		// GetGo acknowledges before its native host finishes handing off the task.
+		host.close(!sent);
+		if(!sent)
+		{
+			throw "GetGo native host did not respond";
+		}
+		if(response != "\"successful\"" && response != "successful")
+		{
+			throw "GetGo native host rejected the download";
+		}
+	}
+
 protected:
 
 	char * getRegPath(){ 
@@ -672,35 +868,11 @@ public:
 
 	void dispatch(const JobInfo *jobInfo)
 	{
-		int lc = jobInfo->dlcount;
-		std::string data = "type:batchDownload||data:[";
-		for(int i=0; i<lc; i++)
+		std::string manifestPath = getManifestPath();
+		for(int i=0; i<jobInfo->dlcount; i++)
 		{
-			//todo: file name when called from browser has additional gibberish characters
-			//this download manager is insane and needs to be fed the name part of the file and extension part of the file separately
-			std::string fullname = utf8::narrow(jobInfo->links[i].filename);
-			std::string name = fullname.substr(0, fullname.find_last_of("."));
-			data.append("{\"url\":\"");
-			data.append(utf8::narrow(jobInfo->links[i].url));
-			data.append("\",\"type\":\"");
-			data.append(utf8::narrow(jobInfo->links[i].extension));
-			data.append("\",\"size\":\"\",\"name\":\"");
-			data.append(name);
-			data.append("\"}");
-			if(lc-i>1){
-				data.append(",");
-			}
+			dispatchSingle(manifestPath, jobInfo->links[i]);
 		}
-		data.append("]||");
-
-		NativeHost host(getManifestPath(), "dev@getgosoft.com");
-
-		if(host.init())
-		{
-			host.sendMessage(data.c_str());
-		}
-
-		host.close();
 	}
 };
 

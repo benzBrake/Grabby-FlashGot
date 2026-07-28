@@ -79,7 +79,7 @@ The application is written in C++. It was originally built with Visual Studio 20
 
 AB Download Manager 1.9.2 (**HTTP API**)
 
-BitComet 1.67
+BitComet 2.1.0（⚠️ Cookie passing not supported）
 
 Download Accelerator Plus 10 (⚠️ not recommended — official website is no longer accessible)
 

@@ -107,8 +107,6 @@ Internet Download Manager
 
 Mass Downloader 3.9
 
-Net Transport 2.96
-
 ReGet Deluxe 5.2 (**updated**)
 
 wxDownload Fast 0.6.0
@@ -160,3 +158,5 @@ Retriever (discontinued)
 Jdownloader (untested)
 
 pyLoad (untested)
+
+Net Transport

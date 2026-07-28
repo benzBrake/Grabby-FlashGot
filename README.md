@@ -97,7 +97,7 @@ Free Download Manager 3
 
 GetGo 6.2 (**new!**)
 
-GetRight 6.5
+[GetRight 6.5 (**legacy command-line integration**)](#getright-integration)
 
 GigaGet 1.0.0.23
 
@@ -116,6 +116,14 @@ wxDownload Fast 0.6.0
 Xtreme Download Manager 7.2 (**updated**)
 
 Thunder 25.0.6.1188 (**new!**)
+
+### GetRight integration
+
+GetRight uses its legacy `togetright.exe` command-line integration. GET links,
+referers, and cookies are supported; POST download data is rejected explicitly.
+GetRight 6.5 Free cannot download HTTPS URLs. It is still reported as available
+when installed because availability detection only verifies the GetRight
+installation and integration executable, not URL protocol support.
 
 ### AB Download Manager integration
 

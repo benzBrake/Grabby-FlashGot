@@ -704,6 +704,223 @@ public:
 	}
 };
 
+class DMSGetRight :
+	public DMSupport
+{
+private:
+	static std::wstring trimPath(std::wstring path)
+	{
+		size_t first = path.find_first_not_of(L" \t\r\n\"");
+		if(first == std::wstring::npos) return L"";
+
+		size_t last = path.find_last_not_of(L" \t\r\n\"");
+		return path.substr(first, last - first + 1);
+	}
+
+	static bool fileExists(const std::wstring &path)
+	{
+		DWORD attributes = GetFileAttributesW(path.c_str());
+		return attributes != INVALID_FILE_ATTRIBUTES &&
+			!(attributes & FILE_ATTRIBUTE_DIRECTORY);
+	}
+
+	static bool readInstallDir(HKEY baseKey, const wchar_t *keyPath,
+		REGSAM view, std::wstring *installDir)
+	{
+		HKEY key = NULL;
+		if(RegOpenKeyExW(baseKey, keyPath, 0, KEY_QUERY_VALUE | view, &key) != ERROR_SUCCESS)
+		{
+			return false;
+		}
+
+		DWORD type = 0;
+		DWORD size = 0;
+		LONG result = RegQueryValueExW(key, L"InstallDir", NULL, &type, NULL, &size);
+		if(result != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || size == 0)
+		{
+			RegCloseKey(key);
+			return false;
+		}
+
+		std::vector<wchar_t> buffer(size / sizeof(wchar_t) + 1, L'\0');
+		result = RegQueryValueExW(key, L"InstallDir", NULL, &type,
+			reinterpret_cast<LPBYTE>(&buffer[0]), &size);
+		RegCloseKey(key);
+		if(result != ERROR_SUCCESS) return false;
+
+		std::wstring value(&buffer[0]);
+		if(type == REG_EXPAND_SZ)
+		{
+			DWORD expandedLength = ExpandEnvironmentStringsW(value.c_str(), NULL, 0);
+			if(expandedLength > 0)
+			{
+				std::vector<wchar_t> expanded(expandedLength, L'\0');
+				if(ExpandEnvironmentStringsW(value.c_str(), &expanded[0], expandedLength))
+				{
+					value.assign(&expanded[0]);
+				}
+			}
+		}
+
+		value = trimPath(value);
+		if(value.empty()) return false;
+		*installDir = value;
+		return true;
+	}
+
+	static std::wstring findInstallDir()
+	{
+		struct RegistryLocation
+		{
+			HKEY root;
+			const wchar_t *path;
+		};
+		const RegistryLocation locations[] = {
+			{ HKEY_CURRENT_USER, L"Software\\Headlight\\GetRight\\Config" },
+			{ HKEY_LOCAL_MACHINE, L"Software\\Headlight\\GetRight" }
+		};
+		const REGSAM views[] = { 0, KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+
+		for(size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); i++)
+		{
+			for(size_t j = 0; j < sizeof(views) / sizeof(views[0]); j++)
+			{
+				std::wstring installDir;
+				if(readInstallDir(locations[i].root, locations[i].path, views[j], &installDir))
+				{
+					return installDir;
+				}
+			}
+		}
+
+		throw "Can't find GetRight installation";
+	}
+
+	static std::wstring findProgram(const wchar_t *name)
+	{
+		std::wstring path = findInstallDir();
+		if(path[path.size() - 1] != L'\\' && path[path.size() - 1] != L'/')
+		{
+			path += L"\\";
+		}
+		path += name;
+		if(fileExists(path)) return path;
+		throw "Can't find GetRight executable";
+	}
+
+	// Quote one command-line argument using the escaping rules understood by
+	// CommandLineToArgvW and the Microsoft C runtime.
+	static std::wstring quoteArgument(const std::wstring &value)
+	{
+		if(value.empty()) return L"\"\"";
+
+		bool needsQuotes = value.find_first_of(L" \t\"") != std::wstring::npos;
+		if(!needsQuotes) return value;
+
+		std::wstring quoted = L"\"";
+		size_t backslashes = 0;
+		for(size_t i = 0; i < value.size(); i++)
+		{
+			wchar_t ch = value[i];
+			if(ch == L'\\')
+			{
+				backslashes++;
+				continue;
+			}
+
+			if(ch == L'\"')
+			{
+				quoted.append(backslashes * 2 + 1, L'\\');
+				quoted += L'\"';
+			}
+			else
+			{
+				quoted.append(backslashes, L'\\');
+				quoted += ch;
+			}
+			backslashes = 0;
+		}
+		quoted.append(backslashes * 2, L'\\');
+		quoted += L'\"';
+		return quoted;
+	}
+
+	static std::wstring asWString(const bstr_t &value)
+	{
+		const wchar_t *text = value;
+		return text ? std::wstring(text) : std::wstring();
+	}
+
+	static bool launch(const std::wstring &executable, const std::wstring &arguments)
+	{
+		std::wstring commandLine = L"\"" + executable + L"\"";
+		if(!arguments.empty()) commandLine += L" " + arguments;
+		std::vector<wchar_t> command(commandLine.begin(), commandLine.end());
+		command.push_back(L'\0');
+
+		STARTUPINFOW startupInfo;
+		PROCESS_INFORMATION processInfo;
+		ZeroMemory(&startupInfo, sizeof(startupInfo));
+		ZeroMemory(&processInfo, sizeof(processInfo));
+		startupInfo.cb = sizeof(startupInfo);
+
+		BOOL created = CreateProcessW(NULL, &command[0], NULL, NULL, FALSE, 0,
+			NULL, NULL, &startupInfo, &processInfo);
+		if(!created) return false;
+		CloseHandle(processInfo.hThread);
+		CloseHandle(processInfo.hProcess);
+		return true;
+	}
+
+public:
+	const char * getName() { return "GetRight"; }
+
+	void check()
+	{
+		findProgram(L"getright.exe");
+	}
+
+	void dispatch(const JobInfo *jobInfo)
+	{
+		if(jobInfo->dlcount < 1)
+		{
+			std::wstring page = asWString(jobInfo->referer);
+			if(page.empty()) page = asWString(jobInfo->dlpageReferer);
+			if(page.empty()) return;
+
+			if(!launch(findProgram(L"getright.exe"), quoteArgument(page)))
+			{
+				throw "Can't launch GetRight";
+			}
+			return;
+		}
+
+		std::wstring executable = findProgram(L"togetright.exe");
+		std::wstring pageReferer = asWString(jobInfo->referer);
+		if(pageReferer.empty()) pageReferer = asWString(jobInfo->dlpageReferer);
+
+		for(int i = 0; i < jobInfo->dlcount; i++)
+		{
+			const LinkInfo &link = jobInfo->links[i];
+			if(!asWString(link.postdata).empty())
+			{
+				throw "GetRight does not support POST download data";
+			}
+
+			std::wstring cookies = asWString(link.cookies);
+			if(cookies.empty()) cookies = asWString(jobInfo->dlpageCookies);
+
+			std::wstring arguments = L"/referer=" + quoteArgument(pageReferer);
+			arguments += L" /cookie=" + quoteArgument(cookies);
+			arguments += L" /url=" + quoteArgument(asWString(link.url));
+			if(!launch(executable, arguments))
+			{
+				throw "Can't launch GetRight";
+			}
+		}
+	}
+};
+
 class DMSHiDownload :
 	public DMSupportCOM
 {
@@ -2673,7 +2890,7 @@ void DMSFactory::registerAll()
 	add(new DMSFreeDownloadManager3());
 	add(new DMSFreshDownload());
 	add(new DMSGetGo());
-	//add(new DMSGetRight());
+	add(new DMSGetRight());
 	add(new DMSGigaGet());
 	//add(new DMSHiDownload());
 	add(new DMSInstantGet());

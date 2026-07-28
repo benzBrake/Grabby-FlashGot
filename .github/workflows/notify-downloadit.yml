@@ -1,0 +1,48 @@
+name: Notify DownloadIt
+
+on:
+  workflow_run:
+    workflows:
+      - Nightly
+    types:
+      - completed
+
+permissions:
+  contents: read
+
+jobs:
+  notify-downloadit:
+    if: >-
+      ${{
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push'
+      }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check dispatch token
+        shell: bash
+        env:
+          DISPATCH_TOKEN: ${{ secrets.DOWNLOADIT_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${DISPATCH_TOKEN}" ]]; then
+            echo "::error::Configure the DOWNLOADIT_DISPATCH_TOKEN repository secret"
+            exit 1
+          fi
+
+      - name: Trigger DownloadIt nightly build
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.DOWNLOADIT_DISPATCH_TOKEN }}
+          script: |
+            await github.rest.repos.createDispatchEvent({
+              owner: "benzBrake",
+              repo: "DownloadIt",
+              event_type: "grabby-nightly-ready",
+              client_payload: {
+                source_run_id: context.payload.workflow_run.id,
+                source_sha: context.payload.workflow_run.head_sha,
+              },
+            });

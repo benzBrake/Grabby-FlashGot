@@ -113,6 +113,8 @@ wxDownload Fast 0.6.0
 
 Xtreme Download Manager 7.2 (**updated**)
 
+XDown 2.0.9.5 (**native messaging**)
+
 Thunder 25.0.6.1188 (**new!**)
 
 ### GetRight integration
@@ -134,6 +136,12 @@ The integration sends single and batch GET downloads to AB Download Manager's lo
 Download Master 7.x is detected through its registered `com.westbyte.downloadmaster` native messaging manifest. The manifest path is read from `Software\Mozilla\NativeMessagingHosts\com.westbyte.downloadmaster`, so the Download Master installation directory is not hardcoded. Older versions can still use the legacy `DMIE.MoveURL` COM integration when the native host is not registered.
 
 The native integration supports single and batch GET downloads, referrers, cookies, link titles, and selected filenames. Download Master's native API does not accept POST data or a caller-provided User-Agent: jobs containing POST data fail with an explicit error, while Download Master uses its own User-Agent for other jobs.
+
+### XDown integration
+
+XDown is detected through its registered `org.xdown.xmsg` Chrome, Edge, or Firefox native messaging manifest. FlashGot checks per-user registrations before machine-wide registrations, including both registry views. If no browser registration is available, it uses `HKCU\Software\XDown\setup\APP_PATH` to locate `XDownHosts.json` beside the installed application. The manifest and its referenced native host executable must both exist.
+
+The integration performs XDown's version 1 handshake and sends single or batch GET downloads using the `create_downloads` API. It preserves the referrer, cookies, User-Agent, and selected filename. After XDown acknowledges the request, FlashGot stops only the temporary native host proxy; the XDown application and accepted tasks remain running. XDown's API does not accept POST request bodies, so jobs containing POST data fail explicitly. Quiet FlashGot jobs use XDown's normal add behavior because the API has no silent option; XDown's own settings determine whether it shows a window or starts immediately.
 
 ### The following download managers are still supported but are ancient. They don't even support HTTPS so only HTTP urls will work with these:
 

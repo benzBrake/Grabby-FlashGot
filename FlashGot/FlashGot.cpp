@@ -2655,6 +2655,371 @@ public:
 	}
 };
 
+class DMSXDown :
+	public DMSupport
+{
+private:
+	struct Integration
+	{
+		std::string manifestPath;
+		std::string extensionId;
+	};
+
+	struct RegistryCandidate
+	{
+		const wchar_t *keyPath;
+		const char *extensionId;
+	};
+
+	static std::wstring trimPath(const std::wstring &value)
+	{
+		std::wstring::size_type first = value.find_first_not_of(L" \t\r\n\"");
+		if(first == std::wstring::npos) return L"";
+		std::wstring::size_type last = value.find_last_not_of(L" \t\r\n\"");
+		return value.substr(first, last - first + 1);
+	}
+
+	static bool fileExists(const std::wstring &path)
+	{
+		DWORD attributes = GetFileAttributesW(path.c_str());
+		return attributes != INVALID_FILE_ATTRIBUTES &&
+			!(attributes & FILE_ATTRIBUTE_DIRECTORY);
+	}
+
+	static bool readRegistryString(HKEY baseKey, const wchar_t *keyPath,
+		const wchar_t *valueName, REGSAM view, std::wstring *value)
+	{
+		HKEY key = NULL;
+		if(RegOpenKeyExW(baseKey, keyPath, 0, KEY_QUERY_VALUE | view, &key) != ERROR_SUCCESS)
+		{
+			return false;
+		}
+
+		DWORD type = 0;
+		DWORD size = 0;
+		LONG result = RegQueryValueExW(key, valueName, NULL, &type, NULL, &size);
+		if(result != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || size == 0)
+		{
+			RegCloseKey(key);
+			return false;
+		}
+
+		std::vector<wchar_t> buffer(size / sizeof(wchar_t) + 1, L'\0');
+		result = RegQueryValueExW(key, valueName, NULL, &type,
+			reinterpret_cast<LPBYTE>(&buffer[0]), &size);
+		RegCloseKey(key);
+		if(result != ERROR_SUCCESS) return false;
+
+		std::wstring candidate(&buffer[0]);
+		if(type == REG_EXPAND_SZ)
+		{
+			DWORD expandedLength = ExpandEnvironmentStringsW(candidate.c_str(), NULL, 0);
+			if(expandedLength == 0) return false;
+			std::vector<wchar_t> expanded(expandedLength, L'\0');
+			if(!ExpandEnvironmentStringsW(candidate.c_str(), &expanded[0], expandedLength))
+			{
+				return false;
+			}
+			candidate.assign(&expanded[0]);
+		}
+
+		candidate = trimPath(candidate);
+		if(candidate.empty()) return false;
+		*value = candidate;
+		return true;
+	}
+
+	static bool normalizePath(const std::wstring &path, std::wstring *normalized)
+	{
+		DWORD length = GetFullPathNameW(path.c_str(), 0, NULL, NULL);
+		if(length == 0) return false;
+		std::vector<wchar_t> buffer(length, L'\0');
+		if(!GetFullPathNameW(path.c_str(), length, &buffer[0], NULL)) return false;
+		normalized->assign(&buffer[0]);
+		return true;
+	}
+
+	static std::wstring directoryName(const std::wstring &path)
+	{
+		std::wstring::size_type separator = path.find_last_of(L"/\\");
+		return separator == std::wstring::npos ? L"" : path.substr(0, separator + 1);
+	}
+
+	static bool isAbsolutePath(const std::wstring &path)
+	{
+		return (path.size() >= 3 && path[1] == L':' &&
+			(path[2] == L'\\' || path[2] == L'/')) ||
+			(path.size() >= 2 &&
+			(path[0] == L'\\' || path[0] == L'/') &&
+			(path[1] == L'\\' || path[1] == L'/'));
+	}
+
+	static bool manifestHasValidHost(const std::wstring &manifestPath)
+	{
+		std::ifstream file(manifestPath.c_str(), std::ios::in | std::ios::binary);
+		if(!file) return false;
+
+		std::string manifest;
+		std::string line;
+		while(std::getline(file, line)) manifest.append(line);
+		if(manifest.empty()) return false;
+
+		try
+		{
+			Json json = Json::Parse(manifest.c_str());
+			if(!json.IsObject() || !json.Contains("path") || !json["path"].IsString())
+			{
+				return false;
+			}
+
+			std::wstring hostPath = utf8::widen(json["path"].AsString());
+			if(hostPath.empty()) return false;
+			if(!isAbsolutePath(hostPath))
+			{
+				hostPath = directoryName(manifestPath) + hostPath;
+			}
+			std::wstring normalizedHostPath;
+			return normalizePath(hostPath, &normalizedHostPath) && fileExists(normalizedHostPath);
+		}
+		catch(...)
+		{
+			return false;
+		}
+	}
+
+	static bool tryIntegration(const std::wstring &manifestPath,
+		const char *extensionId, Integration *integration)
+	{
+		std::wstring normalizedManifestPath;
+		if(!normalizePath(trimPath(manifestPath), &normalizedManifestPath) ||
+			!fileExists(normalizedManifestPath) ||
+			!manifestHasValidHost(normalizedManifestPath))
+		{
+			return false;
+		}
+
+		integration->manifestPath = utf8::narrow(normalizedManifestPath);
+		integration->extensionId = extensionId;
+		return true;
+	}
+
+	static bool findRegisteredIntegration(Integration *integration)
+	{
+		static const RegistryCandidate candidates[] = {
+			{ L"Software\\Google\\Chrome\\NativeMessagingHosts\\org.xdown.xmsg",
+				"kebpgmmmoiggnchlpamiefihdjiaikaf" },
+			{ L"Software\\Microsoft\\Edge\\NativeMessagingHosts\\org.xdown.xmsg",
+				"fihplhchkdjhgelockhmbapcignjcfhc" },
+			{ L"Software\\Mozilla\\NativeMessagingHosts\\org.xdown.xmsg",
+				"gatebyebye@outlook.com" }
+		};
+		static const HKEY roots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+		static const REGSAM views[] = { 0, KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+
+		for(size_t rootIndex = 0; rootIndex < sizeof(roots) / sizeof(roots[0]); rootIndex++)
+		{
+			for(size_t candidateIndex = 0;
+				candidateIndex < sizeof(candidates) / sizeof(candidates[0]); candidateIndex++)
+			{
+				for(size_t viewIndex = 0; viewIndex < sizeof(views) / sizeof(views[0]); viewIndex++)
+				{
+					std::wstring manifestPath;
+					if(readRegistryString(roots[rootIndex], candidates[candidateIndex].keyPath,
+						NULL, views[viewIndex], &manifestPath) &&
+						tryIntegration(manifestPath,
+							candidates[candidateIndex].extensionId, integration))
+					{
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	static bool findFallbackIntegration(Integration *integration)
+	{
+		static const REGSAM views[] = { 0, KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+		for(size_t viewIndex = 0; viewIndex < sizeof(views) / sizeof(views[0]); viewIndex++)
+		{
+			std::wstring applicationPath;
+			if(!readRegistryString(HKEY_CURRENT_USER, L"Software\\XDown\\setup",
+				L"APP_PATH", views[viewIndex], &applicationPath))
+			{
+				continue;
+			}
+
+			std::wstring manifestPath = directoryName(applicationPath) + L"XDownHosts.json";
+			if(tryIntegration(manifestPath, "kebpgmmmoiggnchlpamiefihdjiaikaf", integration))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static Integration findIntegration()
+	{
+		Integration integration;
+		if(findRegisteredIntegration(&integration) || findFallbackIntegration(&integration))
+		{
+			return integration;
+		}
+		throw "Can't find XDown native messaging host";
+	}
+
+	static std::string effectiveReferer(const JobInfo *jobInfo)
+	{
+		std::string referer = utf8::narrow(jobInfo->referer);
+		if(referer.empty()) referer = utf8::narrow(jobInfo->dlpageReferer);
+		return referer;
+	}
+
+	static std::string effectiveFileName(const LinkInfo &link)
+	{
+		std::string filename = utf8::narrow(link.filename);
+		std::string extension = utf8::narrow(link.extension);
+		while(!extension.empty() && extension[0] == '.') extension.erase(0, 1);
+		if(filename.empty() || extension.empty()) return filename;
+
+		std::string::size_type separator = filename.find_last_of("/\\");
+		std::string::size_type dot = filename.find_last_of('.');
+		std::string::size_type nameStart = separator == std::string::npos ? 0 : separator + 1;
+		bool hasExtension = dot != std::string::npos && dot > nameStart && dot + 1 < filename.size();
+		if(!hasExtension)
+		{
+			filename.append(".");
+			filename.append(extension);
+		}
+		return filename;
+	}
+
+	static Json createDownloadsRequest(const JobInfo *jobInfo)
+	{
+		Json downloads = Json::Parse("[]");
+		std::string referer = effectiveReferer(jobInfo);
+		std::string userAgent = utf8::narrow(jobInfo->useragent);
+		std::string pageCookies = utf8::narrow(jobInfo->dlpageCookies);
+
+		for(int i = 0; i < jobInfo->dlcount; i++)
+		{
+			const LinkInfo &link = jobInfo->links[i];
+			std::string url = utf8::narrow(link.url);
+			std::string cookies = utf8::narrow(link.cookies);
+			if(cookies.empty()) cookies = pageCookies;
+
+			Json download = Json::Parse("{}");
+			download.AddProperty("url", Json(url));
+			download.AddProperty("originalUrl", Json(url));
+			download.AddProperty("httpReferer", Json(referer));
+			download.AddProperty("userAgent", Json(userAgent));
+			download.AddProperty("httpCookies", Json(cookies));
+			download.AddProperty("httpContentType", Json(""));
+			download.AddProperty("httpContentLength", Json("0"));
+			download.AddProperty("httpFileName", Json(effectiveFileName(link)));
+			downloads.Push(download);
+		}
+
+		Json createDownloads = Json::Parse("{}");
+		createDownloads.AddProperty("downloads", downloads);
+
+		Json request = Json::Parse("{}");
+		request.AddProperty("id", Json("2"));
+		request.AddProperty("type", Json("create_downloads"));
+		request.AddProperty("create_downloads", createDownloads);
+		return request;
+	}
+
+	static bool handshakeAccepted(const std::string &response)
+	{
+		try
+		{
+			Json json = Json::Parse(response.c_str());
+			return json.IsObject() && json.Contains("id") && json["id"].IsString() &&
+				json["id"].AsString() == "1" && json.Contains("type") &&
+				json["type"].IsString() && json["type"].AsString() == "handshake" &&
+				json.Contains("error") && json["error"].IsNumber() &&
+				json["error"].AsInt() == 0;
+		}
+		catch(...)
+		{
+			return false;
+		}
+	}
+
+	static bool downloadsAccepted(const std::string &response)
+	{
+		try
+		{
+			Json json = Json::Parse(response.c_str());
+			return json.IsObject() && json.Contains("id") && json["id"].IsString() &&
+				json["id"].AsString() == "2" && json.Contains("result") &&
+				json["result"].IsNumber() && json["result"].AsInt() == 1;
+		}
+		catch(...)
+		{
+			return false;
+		}
+	}
+
+public:
+	const char * getName() { return "XDown"; }
+
+	void check()
+	{
+		findIntegration();
+	}
+
+	void dispatch(const JobInfo *jobInfo)
+	{
+		for(int i = 0; i < jobInfo->dlcount; i++)
+		{
+			if(jobInfo->links[i].postdata.length() > 0)
+			{
+				throw "XDown native host does not support POST data";
+			}
+		}
+		if(jobInfo->dlcount < 1) return;
+
+		Integration integration = findIntegration();
+		NativeHost host(integration.manifestPath, integration.extensionId);
+		if(!host.init())
+		{
+			host.close();
+			throw "Can't start XDown native host";
+		}
+
+		const char *handshake =
+			"{\"id\":\"1\",\"type\":\"handshake\",\"api_version\":\"1\",\"browser\":\"chrome\"}";
+		std::string response;
+		if(!host.sendMessage(handshake, MSG_RESPONSE_TIMEOUT, &response))
+		{
+			host.close(true);
+			throw "XDown native host did not respond to handshake";
+		}
+		if(!handshakeAccepted(response))
+		{
+			host.close(true);
+			throw "XDown native host rejected the handshake";
+		}
+
+		Json request = createDownloadsRequest(jobInfo);
+		std::string requestJson = request.ToStringOrderedTrimmed();
+		if(!host.sendMessage(requestJson.c_str(),
+			MSG_RESPONSE_TIMEOUT, &response))
+		{
+			host.close(true);
+			throw "XDown native host did not respond to the download request";
+		}
+		if(!downloadsAccepted(response))
+		{
+			host.close(true);
+			throw "XDown rejected the download request";
+		}
+		host.close(true);
+	}
+};
+
 class DMSInternetDownloadAccelerator :
 	public DMSWestByte
 {
@@ -3084,6 +3449,7 @@ void DMSFactory::registerAll()
 	add(new DMSThunderOld());
 	//add(new DMSWellGet());
 	add(new DMSwxDownloadFast());
+	add(new DMSXDown());
 }
 
 

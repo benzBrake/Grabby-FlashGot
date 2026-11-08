@@ -8,14 +8,16 @@ This program is a communication bridge between the addon and other applications 
 
 ### Releases
 
-Push a tag beginning with `v` to build a Release package automatically:
+Push a tag with a `v` prefix and three or four numeric components to build a Release package automatically:
 
 ```powershell
-git tag v1.0.0
-git push origin v1.0.0
+git tag v0.60.1.0
+git push origin v0.60.1.0
 ```
 
-The package contains `FlashGot.exe`, this README, the project license, and the JSON examples for download jobs and downloader lists.
+The release build extracts the version from the tag and writes it into `FlashGot.exe`: `v0.60.1.0` becomes Windows file and product version `0.60.1.0`; a three-component tag such as `v1.2.3` becomes Windows file version `1.2.3.0` and product version `1.2.3`. Prerelease and build suffixes such as `v1.2.3-rc.1+build.2` are preserved in the product version. Each numeric component must be between 0 and 65535.
+
+The package contains `FlashGot.exe`, a UTF-8 `VERSION` file recording the complete release tag, this README, the project license, and the JSON examples for download jobs and downloader lists.
 
 Push changes to the source or project files to build the latest nightly package automatically. Download it using the badge above.
 

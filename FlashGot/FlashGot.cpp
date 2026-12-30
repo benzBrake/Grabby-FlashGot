@@ -1906,7 +1906,8 @@ private:
 		return settings;
 	}
 
-	static bool launchExecutable(const std::wstring &executable, const wchar_t *arguments)
+	static bool launchExecutable(const std::wstring &executable, const wchar_t *arguments,
+		int showCommand = SW_HIDE)
 	{
 		SHELLEXECUTEINFOW executeInfo;
 		ZeroMemory(&executeInfo, sizeof(executeInfo));
@@ -1914,11 +1915,18 @@ private:
 		executeInfo.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
 		executeInfo.lpFile = executable.c_str();
 		executeInfo.lpParameters = arguments;
-		executeInfo.nShow = SW_HIDE;
+		executeInfo.nShow = showCommand;
 
 		BOOL started = ShellExecuteExW(&executeInfo);
 		if(started && executeInfo.hProcess) CloseHandle(executeInfo.hProcess);
 		return started != FALSE;
+	}
+
+	static void showMainWindow(const std::wstring &installDir)
+	{
+		std::wstring desktop = installDir + L"\\fluxdown-desktop.exe";
+		if(!fileExists(desktop)) return;
+		launchExecutable(desktop, NULL, SW_SHOWNORMAL);
 	}
 
 	static void throwFluxError(const std::string &detail)
@@ -2088,11 +2096,11 @@ private:
 		bool launched = false;
 		if(fileExists(agent))
 		{
-			launched = launchExecutable(agent, L"--autostart");
+			launched = launchExecutable(agent, L"--autostart", SW_HIDE);
 		}
 		else if(fileExists(desktop))
 		{
-			launched = launchExecutable(desktop, L"--minimized");
+			launched = launchExecutable(desktop, L"--minimized", SW_HIDE);
 		}
 		if(!launched) throw "Can't start FluxDown";
 
@@ -2209,6 +2217,14 @@ public:
 					"FluxDown rejected download link %d: %s", i + 1, rpcError.c_str());
 				throw (const char *)g_fluxDownError;
 			}
+		}
+
+		try
+		{
+			showMainWindow(findInstallDir());
+		}
+		catch(...)
+		{
 		}
 	}
 };

@@ -4314,8 +4314,9 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	// Keep the legacy stdin protocol for callers that pass one non-option argument.
-	if(argc == 2 && argv[1][0] != '-')
+	// Keep the legacy stdin protocol for callers that pass one non-option argument,
+	// and also accept an explicit "-" argument (used by scripts that pipe JSON to stdin).
+	if(argc == 2 && (argv[1][0] != '-' || strcmp(argv[1], "-") == 0))
 	{
 		try
 		{
@@ -4330,7 +4331,7 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	fprintf(stderr, "usage: FlashGot.exe [--list-json <output-file> | --job-json <input-file>]\n");
+	fprintf(stderr, "usage: FlashGot.exe [--list-json <output-file> | --job-json <input-file> | -]\n");
 	return ERR_GENERAL;
 }
 

@@ -23,7 +23,7 @@ Push changes to the source or project files to build the latest nightly package 
 
 ### File-based JSON protocol
 
-The executable keeps the existing stdin protocol and also supports callers that cannot use stdin or stdout:
+The executable keeps the existing stdin protocol (including an explicit `-` argument, which reads the job JSON from stdin for callers that pipe JSON) and also supports callers that cannot use stdin or stdout:
 
 ```text
 FlashGot.exe --list-json <output-file>

@@ -93,6 +93,8 @@ EagleGet 1.2 (**new!**)
 
 FlareGet 4.8 (**updated**)
 
+FluxDown (**HTTP API, auto-start**)
+
 Free Download Manager 5&6 (**new!**)
 
 Free Download Manager 3
@@ -132,6 +134,12 @@ installation and integration executable, not URL protocol support.
 AB Download Manager is detected from its per-user application registration, its uninstall registration, or the standard `%LOCALAPPDATA%\ABDownloadManager` installation directory. FlashGot queries `ABDownloadManager.exe --get-integration-port` instead of assuming a fixed API port. If AB Download Manager is not running, FlashGot starts it with `--start-if-not-started` and waits for the integration API to become ready.
 
 The integration sends single and batch GET downloads to AB Download Manager's local `/add` API. It preserves the download page, referrer, cookies, User-Agent, and selected filename. Quiet FlashGot jobs are added and started silently. AB Download Manager's API does not accept POST request bodies, so jobs containing POST data fail with an explicit error instead of silently dropping the data.
+
+### FluxDown integration
+
+FluxDown is detected from its uninstall registration (`InstallLocation` / `DisplayIcon`), `%LOCALAPPDATA%\Programs\FluxDown`, or `%ProgramFiles%\FluxDown`. FlashGot talks to FluxDown's aria2-compatible JSON-RPC endpoint (`POST http://127.0.0.1:<port>/jsonrpc`, default port 17800). If the local API is not reachable, FlashGot starts `fluxdown-agent.exe --autostart` (falling back to `fluxdown-desktop.exe --minimized`) and waits up to 15 seconds for the endpoint to become ready.
+
+The gateway port and optional access token are read from FluxDown's `agent-state.json`; the `FLUXDOWN_TOKEN` environment variable overrides the stored token, and `FLUXDOWN_AGENT_DATA_DIR` / `FLUXDOWN_DATA_DIR` are honored when locating the state file. Each GET link is submitted with `aria2.addUri`, preserving the referrer, User-Agent, cookies, and selected filename. The aria2-compatible endpoint must be enabled in FluxDown's API Service settings (enabled by default on desktop installs). FluxDown's aria2 API does not accept POST request bodies, so jobs containing POST data fail with an explicit error. If a previous link was already accepted before a later one fails, the accepted task remains in FluxDown.
 
 ### Download Master integration
 

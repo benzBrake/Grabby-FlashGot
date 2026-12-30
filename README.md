@@ -93,7 +93,7 @@ EagleGet 1.2 (**new!**)
 
 FlareGet 4.8 (**updated**)
 
-FluxDown (**HTTP API, auto-start**)
+FluxDown (**aria2-compatible HTTP API, auto-start**)
 
 Free Download Manager 5&6 (**new!**)
 
